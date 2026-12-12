@@ -1,0 +1,23 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# LiteAvatar 업스트림 (setup 스크립트가 clone 합니다)
+lite-avatar/
+
+# 로컬 산출물
+data/
+dist/
+*.mp4
+*.wav
+
+# Worker 빌드 산출물 (make_colab_bundle.py 로 생성)
+cloudflare/public/bundle.zip
+cloudflare/node_modules/
+
+# 비밀
+.env
+.env.local
+.dev.vars

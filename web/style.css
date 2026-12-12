@@ -1,0 +1,212 @@
+:root {
+  --bg: #14161a;
+  --panel: #1b1e24;
+  --line: #2a2f37;
+  --text: #e6e8ea;
+  --muted: #8b929c;
+  --accent: #4a7f7a;
+  --accent-dim: #35544f;
+  --warn: #8a6b3f;
+  --rec: #8c4a4a;
+  --radius: 10px;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* no transitions anywhere: motion is opt-in, never automatic */
+* { transition: none !important; animation: none !important; }
+
+.wrap {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 16px 16px 48px;
+}
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+}
+
+.state {
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.02em;
+}
+.state[data-s="listening"] { color: var(--accent); }
+.state[data-s="thinking"] { color: var(--warn); }
+.state[data-s="speaking"] { color: var(--accent); }
+.state[data-s="error"] { color: var(--rec); }
+
+.stage {
+  position: relative;
+  background: #0f1114;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  aspect-ratio: 3 / 4;
+}
+
+#face {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.stage-note {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+  padding: 24px;
+  line-height: 1.6;
+}
+
+.subs {
+  margin-top: 14px;
+  min-height: 72px;
+}
+.sub-fr {
+  font-size: 21px;
+  line-height: 1.5;
+  font-weight: 500;
+  letter-spacing: 0.005em;
+}
+.sub-ko {
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.55;
+  margin-top: 6px;
+}
+.subs.hide-ko .sub-ko { display: none; }
+
+.feedback {
+  margin-top: 12px;
+  border-left: 3px solid var(--accent-dim);
+  background: var(--panel);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.feedback:empty { display: none; }
+.feedback .wrong { color: #b98a8a; text-decoration: line-through; }
+.feedback .right { color: #8fc0a9; font-weight: 600; }
+.feedback .why { color: var(--muted); margin-top: 4px; }
+
+.controls {
+  margin-top: 16px;
+  display: grid;
+  gap: 10px;
+}
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  cursor: pointer;
+  text-align: center;
+}
+button:hover:not(:disabled) { border-color: #3a414b; }
+button:disabled { opacity: 0.4; cursor: default; }
+
+button.primary {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  font-weight: 600;
+  padding: 18px 16px;
+  font-size: 17px;
+}
+button.primary.recording {
+  background: var(--rec);
+  border-color: #a85c5c;
+}
+
+.row {
+  display: flex;
+  gap: 10px;
+}
+.row > * { flex: 1; }
+
+.seg {
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--panel);
+}
+.seg button {
+  border: 0;
+  border-radius: 0;
+  padding: 10px 8px;
+  font-size: 13px;
+  color: var(--muted);
+  background: transparent;
+}
+.seg button.on {
+  background: var(--accent-dim);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.timings {
+  margin-top: 18px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  white-space: pre-wrap;
+}
+
+.cards {
+  margin-top: 12px;
+  display: grid;
+  gap: 8px;
+}
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  font-size: 15px;
+}
+.card .fr { font-weight: 600; }
+.card .ko { color: var(--muted); font-size: 13px; margin-top: 2px; }
+
+.bar {
+  height: 3px;
+  background: var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+  margin-top: 10px;
+}
+.bar > i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+}
