@@ -44,10 +44,19 @@ binding = "ASSETS"
 run_worker_first = true
 
 [vars]
-# 이 Worker 의 공개 주소. 컨테이너가 Colab 에 넘겨줍니다.
-SELF_URL = "https://french-tutor.<계정>.workers.dev"
+# 이 Worker 의 공개 주소. OIDC redirect_uri 와 Colab 번들 URL 에 쓰입니다.
+PUBLIC_ORIGIN = "https://learning.allenlabs.org"
+SELF_URL = "https://learning.allenlabs.org"
+
+# allenlabs SSO (Better Auth) — memory-server-worker 와 같은 이슈어
+AUTH_ISSUER = "https://auth-api.allen.company"
+AUTH_SCOPES = "openid profile email"
+
 WAKE_COOLDOWN = "300"
 COLAB_GPU = "T4"
 
-# GitHub Actions 폴백을 쓰려면 이 두 개를 채우세요. 비우면 컨테이너만 씁니다.
+# secrets (wrangler secret put): SSO_CLIENT_ID, SESSION_SECRET, ADMIN_TOKEN,
+#                                COLAB_TOKEN_JSON, OPENAI_API_KEY
+
+# GitHub Actions 폴백을 쓰려면 채우세요. 비우면 컨테이너만 씁니다.
 # WAKE_URL = "https://api.github.com/repos/<owner>/<repo>/dispatches"

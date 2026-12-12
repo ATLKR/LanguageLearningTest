@@ -13,32 +13,18 @@
  *
  * 필요한 바인딩
  *   KV                                  세션 URL / 기동 상태
+ *   ASSETS                              /bundle.zip (관리자 토큰 필요)
+ *   COLAB_RUNNER                        Cloudflare Container (선택)
  *   ADMIN_TOKEN                         Colab 이 자기 URL 을 등록할 때
- *   APP_PASSWORD                        브라우저 로그인 (선택)
- *   COOKIE_SALT                         쿠키 해시 솔트 (선택)
- *   WAKE_URL                            GitHub repository_dispatch 엔드포인트
- *   WAKE_TOKEN                          GitHub PAT (Actions:write)
+ *   AUTH_ISSUER                         https://auth-api.allen.company
+ *   SSO_CLIENT_ID                       OIDC 클라이언트 ID
+ *   PUBLIC_ORIGIN                       https://learning.allenlabs.org
+ *   SESSION_SECRET                      세션 쿠키 HMAC 키
+ *   WAKE_URL / WAKE_TOKEN               GitHub Actions 폴백 (선택)
  *   WAKE_COOLDOWN                       재기동 최소 간격 초, 기본 300
  */
 
-import { requireSession, signInUrl, wantsHtml } from "./auth.js";
-
-const COOKIE = "ft_auth";
-async function sha256hex(text) {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function parseCookies(header) {
-  const out = {};
-  if (!header) return out;
-  for (const part of header.split(";")) {
-    const i = part.indexOf("=");
-    if (i < 0) continue;
-    out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
-  }
-  return out;
-}
+import { handleAuth, readAuth, readSession } from "./auth.js";
 
 const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 function escapeHtml(s) {
@@ -70,12 +56,15 @@ a{color:#7fb0a9}
   });
 }
 
-function loginForm(message) {
-  return `${message ? `<p>${escapeHtml(message)}</p>` : ""}
-<form method="POST" action="/login">
-  <input type="password" name="password" placeholder="비밀번호" autofocus autocomplete="current-password" />
-  <button type="submit">들어가기</button>
-</form>`;
+function wantsHtml(request) {
+  return (request.headers.get("accept") || "").includes("text/html");
+}
+
+function jsonError(message, status, extra = {}) {
+  return new Response(JSON.stringify({ error: message, ...extra }), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
 }
 
 const HOP_BY_HOP = [
@@ -223,53 +212,29 @@ export default {
       return Response.json(await triggerWake(env));
     }
 
-    // ---- 인증: Better Auth 세션이 1순위, 공유 비밀번호는 폴백 ----
-    if (env.BETTER_AUTH_URL) {
-      const gate = await requireSession(request, env);
-      if (!gate.ok) {
-        if (wantsHtml(request)) {
-          const link = signInUrl(env, url.toString());
-          return page(
-            "로그인이 필요합니다",
-            `<p>${escapeHtml(gate.reason)}</p>
-             <p><a href="${escapeHtml(link)}">로그인하고 계속하기</a></p>`,
-            401
-          );
-        }
-        return new Response(JSON.stringify({ error: "unauthorized", reason: gate.reason }), {
-          status: 401,
-          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
-        });
-      }
-    } else if (env.APP_PASSWORD) {
-      const expected = await sha256hex(`${env.APP_PASSWORD}:${env.COOKIE_SALT || "v1"}`);
+    // ---- 인증: allenlabs SSO (OAuth 2.1 + PKCE) ----
+    const authRoute = await handleAuth(request, env, url);
+    if (authRoute) return authRoute;
 
-      if (url.pathname === "/login" && request.method === "POST") {
-        const form = await request.formData();
-        if (form.get("password") === env.APP_PASSWORD) {
-          return new Response(null, {
-            status: 303,
-            headers: {
-              location: "/",
-              "set-cookie": `${COOKIE}=${expected}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`,
-            },
-          });
-        }
-        return page("Camille", loginForm("비밀번호가 틀렸습니다."), 401);
-      }
+    const authSettings = readAuth(env, url.toString());
+    if (!authSettings.configured) {
+      // fail-closed. 인증 없이 공개 주소에 터널을 노출하지 않습니다.
+      return jsonError("인증이 설정되지 않았습니다", 403, {
+        hint: "AUTH_ISSUER / SSO_CLIENT_ID / SESSION_SECRET 을 설정하세요",
+      });
+    }
 
-      if (parseCookies(request.headers.get("cookie"))[COOKIE] !== expected) {
-        return page("Camille — 프랑스어 회화", loginForm(""));
+    const session = await readSession(env, request);
+    if (!session) {
+      if (wantsHtml(request)) {
+        return page(
+          "로그인이 필요합니다",
+          `<p>allenlabs 계정으로 로그인하면 이 페이지로 돌아옵니다.</p>
+           <p><a href="/auth/login">로그인</a></p>`,
+          401
+        );
       }
-    } else {
-      // 인증이 하나도 설정되지 않았으면 fail-closed. 공개 주소에 무방비로 두지 않습니다.
-      return new Response(
-        JSON.stringify({
-          error: "인증이 설정되지 않았습니다",
-          hint: "BETTER_AUTH_URL 또는 APP_PASSWORD 를 넣으세요",
-        }),
-        { status: 403, headers: { "content-type": "application/json; charset=utf-8" } }
-      );
+      return jsonError("unauthorized", 401);
     }
 
     // ---- 백엔드 확인. 없거나 죽었으면 기동을 걸고 대기 화면 ----
