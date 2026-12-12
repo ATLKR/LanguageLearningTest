@@ -261,6 +261,15 @@ export default {
       if (parseCookies(request.headers.get("cookie"))[COOKIE] !== expected) {
         return page("Camille — 프랑스어 회화", loginForm(""));
       }
+    } else {
+      // 인증이 하나도 설정되지 않았으면 fail-closed. 공개 주소에 무방비로 두지 않습니다.
+      return new Response(
+        JSON.stringify({
+          error: "인증이 설정되지 않았습니다",
+          hint: "BETTER_AUTH_URL 또는 APP_PASSWORD 를 넣으세요",
+        }),
+        { status: 403, headers: { "content-type": "application/json; charset=utf-8" } }
+      );
     }
 
     // ---- 백엔드 확인. 없거나 죽었으면 기동을 걸고 대기 화면 ----
