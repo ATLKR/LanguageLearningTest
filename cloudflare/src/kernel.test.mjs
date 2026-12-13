@@ -4,7 +4,7 @@ import { openRenderer } from "./kernel.js";
 const info = { url: "https://gpu.example.test/", token: "synthetic-test-credential" };
 const calls = [];
 const pose = btoa("\0".repeat(523));
-let fail = false;
+let fail = false, timing;
 class Kernel extends EventTarget {
   accept() { this.readyState = 1; }
   close() { this.readyState = 3; }
@@ -24,7 +24,7 @@ class Kernel extends EventTarget {
     if (fail) return emit("error", { ename: "RuntimeError", evalue: info.token });
     const input = request.metadata.avatar;
     const frames = input && Array(Math.ceil(atob(input.pcm).length * 25 / (2 * input.rate))).fill(pose);
-    emit("display_data", { data: { "application/json": input ? { frames } : { verified:true } } });
+    emit("display_data", { data: { "application/json": input ? { frames } : { verified:true, timing } } });
     emit("status", { execution_state: "idle" });
     emit("execute_reply", { status: "ok" });
   }
@@ -57,3 +57,25 @@ await assert.rejects(renderer.render("AAA=", 16000), e => !e.message.includes(in
 renderer.close();
 await assert.rejects(openRenderer(info, () => {}), error =>
   /Colab .*GPU.*RuntimeError/.test(error.message) && !error.message.includes(info.token));
+
+fail = false;
+const log = console.log, events = [];
+try {
+  console.log = value => events.push(value);
+  (await openRenderer(info, () => {})).close();
+  const metrics = { importsMs:23, cudaMs:7, waitMs:0, weightsMs:9, warmupMs:12, pythonMs:51, downloadMs:4 };
+  timing = { ...metrics, event:"unexpected", extra:42, token:info.token };
+  (await openRenderer(info, () => {})).close();
+  timing = { waitMs:-1, weightsMs:1.5, cudaMs:90001, pythonMs:"51" };
+  (await openRenderer(info, () => {})).close();
+  assert.equal(events.length, 3);
+  for (const [i, value] of events.entries()) {
+    const { createMs, upgradeMs, setupMs, ...rest } = value;
+    for (const ms of [createMs, upgradeMs, setupMs]) assert(Number.isSafeInteger(ms) && ms >= 0);
+    assert.deepEqual(rest, { event:"kernel.boot", ...(i === 1 ? metrics : {}) });
+  }
+  console.log = () => { throw Error("logging unavailable"); };
+  (await openRenderer(info, () => {})).close();
+} finally {
+  console.log = log;
+}

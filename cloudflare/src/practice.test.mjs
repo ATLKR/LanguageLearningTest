@@ -101,6 +101,11 @@ ctx.currentTime = played[1].at;
 frame();
 assert.equal(pose, 97);
 assert.equal(cue.gesture, "wave");
+// A delayed earlier batch can still be inside the age limit. Never roll back.
+ctx.currentTime += .01;
+ws.emit("frames", {id:1, frames:Array(10).fill(btoa("x")), fps:25});
+frame();
+assert.equal(pose, 97);
 const mic = value => port.onmessage({data:new Int16Array(640).fill(value).buffer});
 mic(100); mic(100); mic(100);
 assert.ok(!played[0].stopped);
@@ -652,6 +657,110 @@ for (provider.value of ["gemini","openai"]) {
   assert.equal(resolveObjectURL(url),undefined);
   assert.equal(ui.qualityResult.textContent,"");
   visible(true);
+}
+// 46 matched poses, two 160 ms batches arrive late. Only two paint callbacks
+// during playback. Each loss has exactly one reason, including the pending tail.
+ui.balance.checked = true;
+select();
+await ui.check.onclick();
+ws.emit("ready",{gpu:true, rate:16000});
+for (let i=0; i<40; i++) packet();
+const firstChunk = played.length;
+const batch = id => ws.emit("frames",{id,fps:25,frames:Array(id===12 ? 2 : 4).fill(btoa("b"))});
+for (let id=1; id<=12; id++) {
+  ws.emit("audio",{id,data:btoa("\0".repeat(id===12 ? 2560 : 5120))});
+  if (id!==2 && id!==3) batch(id);
+}
+const start = played[firstChunk].at;
+ctx.currentTime = start + .03;
+frame();
+ctx.currentTime = start + .65;
+batch(2); batch(3);
+ctx.currentTime = start + 1.03;
+frame();
+ws.emit("end");
+ctx.currentTime = start + 1.84;
+for (const src of played.slice(firstChunk)) src.onended();
+assert.match(ui.qualityResult.textContent,/고유 프레임 2.*수신 46.*지연 8.*만료 14.*병합 2.*미표시 0.*종료 20.*간격 1000ms/s);
+// A visible tab can receive no rAF while the audio clock advances normally.
+// Recover through that gap, yield to rAF, and cancel on source drain or detach.
+{
+  const {setTimeout,clearTimeout} = browser;
+  let wake, delay, draws = 0;
+  browser.setTimeout = (cb, ms) => {
+    if (ms<=250) { wake = cb; delay = ms; }
+    return cb;
+  };
+  const fire = () => { const timer = wake; wake = undefined; timer(); };
+  browser.clearTimeout = cb => { if (wake===cb) wake = undefined; };
+  browser.submitPose = state => {
+    if (!state.pose || state.heldPose) return;
+    draws++;
+    return true;
+  };
+  vm.runInContext("scene.update = submitPose",browser);
+  ui.balance.checked = true;
+  select();
+  await ui.check.onclick();
+  ws.emit("ready",{gpu:true,rate:16000});
+  for (let i=0; i<40; i++) packet();
+  ws.emit("audio",{...audio,id:1});
+  batch(1);
+  const src = played.at(-1);
+  ctx.currentTime = src.at;
+  ctx.state = "suspended";
+  fire();
+  assert.equal(wake,undefined);
+  ctx.state = "running";
+  ctx.onstatechange();
+  ctx.currentTime += .041;
+  wake();
+  assert.equal(draws,2);
+  frame();
+  ctx.currentTime += .04;
+  wake();
+  assert.equal(draws,2); // rAF recovered, no racing timer draw.
+  frame();
+  assert.equal(draws,3);
+  ws.emit("end");
+  src.onended();
+  assert.equal(wake,undefined);
+  assert.match(ui.qualityResult.textContent,/고유 프레임 3.*수신 4.*종료 1.*보조 렌더 2/s);
+  ui.balance.checked = true;
+  ui.startMuted.checked = true;
+  ui.setup.onchange();
+  await ui.begin.onclick();
+  ws.emit("ready",{gpu:true,rate:16000});
+  ws.emit("audio",{...audio,id:1});
+  batch(1);
+  ctx.currentTime = played.at(-1).at;
+  ctx.state = "interrupted";
+  fire();
+  assert.equal(wake,undefined);
+  ctx.state = "running";
+  ctx.onstatechange();
+  assert.equal(draws,4); // applies to normal lessons, too.
+  fire(); // frozen clock, even though state is running
+  assert.ok(delay>=200);
+  ctx.currentTime += .6;
+  fire(); // audio drained, onended event still pending
+  assert.ok(delay>=200);
+  ctx.state = "suspended";
+  fire();
+  ws.emit("interrupt");
+  ctx.state = "running";
+  ctx.onstatechange();
+  assert.equal(wake,undefined);
+  ws.emit("audio",{...audio,id:2});
+  const pending = wake;
+  visible(false);
+  assert.equal(wake,undefined);
+  pending();
+  assert.equal(draws,4);
+  ui.finish.onclick();
+  visible(true);
+  browser.setTimeout = setTimeout;
+  browser.clearTimeout = clearTimeout;
 }
 for (const shutdown of [() => visible(false), () => limit(), () => ws.onclose()]) {
   ui.balance.checked = true;

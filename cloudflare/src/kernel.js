@@ -11,6 +11,18 @@ for (let i = 0; i < 468 * 7; i += 7) {
 }
 
 const setup = String.raw`
+_timing = {}
+def _mark(key=None, since=None):
+    try:
+        import time
+        now = time.perf_counter_ns()
+        if since is not None:
+            _timing[key] = (now - since) // 1_000_000
+        return now
+    except Exception:
+        pass  # Optional diagnostics must never block CUDA startup.
+
+_started = _mark()
 import base64, hashlib, io, requests
 from concurrent.futures import ThreadPoolExecutor
 from IPython.display import display
@@ -19,10 +31,12 @@ def phase(name):
     display({"application/json": {"phase": name}}, raw=True)
 
 def fetch_model(grant):
+    sent = _mark()
     with requests.get(grant["url"], headers={"Authorization": "Bearer " + grant["token"]},
                       timeout=(6, 25), allow_redirects=False) as response:
         if response.status_code != 200 or hashlib.sha256(response.content).hexdigest() != grant["digest"]:
             raise ValueError("Model verification failed")
+        _mark("downloadMs", sent)
         return response.content
 
 meta = get_ipython().kernel.get_parent("shell")["metadata"]
@@ -31,13 +45,18 @@ with ThreadPoolExecutor(max_workers=1) as pool:
     download = pool.submit(fetch_model, meta["cache"])
     import numpy as np, torch
     import torch.nn.functional as F
+    _imported = _mark("importsMs", _started)
     if not torch.cuda.is_available():
         raise RuntimeError("No CUDA")
     device = "cuda"
     face = torch.tensor(meta["lips"], device=device, dtype=torch.float32)
-    with np.load(io.BytesIO(download.result()), allow_pickle=False) as arrays:
+    _cuda = _mark("cudaMs", _imported)
+    model = download.result()
+    _received = _mark("waitMs", _cuda)
+    with np.load(io.BytesIO(model), allow_pickle=False) as arrays:
         weights = {k:torch.as_tensor(v, device=device, dtype=torch.float32) for k,v in arrays.items()}
-del meta, download
+del meta, download, model
+_loaded = _mark("weightsMs", _received)
 phase("cuda")
 ${features}
 ${inference}
@@ -75,7 +94,9 @@ def render(packet):
 
 check = render({"rate":24000,"pcm":base64.b64encode(bytes(7680)), "reset":True})
 torch.cuda.synchronize()
-display({"application/json":{"verified": len(check)==4 and torch.cuda.memory_allocated()>0}}, raw=True)
+_mark("warmupMs", _loaded)
+_mark("pythonMs", _started)
+display({"application/json":{"verified": len(check)==4 and torch.cuda.memory_allocated()>0, "timing": _timing}}, raw=True)
 `;
 
 const draw = String.raw`
@@ -90,6 +111,7 @@ export async function openRenderer(connectionInfo, status, cache = null) {
   const api = url.href.replace(/\/$/, "") + "/api/kernels";
   const auth = { "X-Colab-Runtime-Proxy-Token": connectionInfo.token };
   status("Colab 커널 시작 중");
+  const started = Date.now();
   const created = await fetch(api, {
     method: "POST", redirect: "manual", signal: AbortSignal.timeout(60000),
     headers: { ...auth, "Content-Type": "application/json" }, body: "{}",
@@ -98,9 +120,11 @@ export async function openRenderer(connectionInfo, status, cache = null) {
   const { id } = await created.json();
   if (typeof id !== "string" || !/^[\w-]{1,128}$/.test(id)) throw Error("Colab 커널 ID 오류");
   const session = crypto.randomUUID();
+  const createdAt = Date.now();
   const upgraded = await upgrade(api + "/" + id + "/channels?session_id=" + session, auth, 30000);
   const ws = upgraded.webSocket;
   if (!ws || upgraded.status !== 101) throw Error("Colab 커널 연결 실패 (" + upgraded.status + ")");
+  const connectedAt = Date.now();
   let pending, closed = false;
   const phases = { cache: "R2 입 모양 모델 확인", cuda: "GPU 얼굴 렌더링 검증" };
   function close(reason = "Colab 연결 종료") {
@@ -160,11 +184,22 @@ export async function openRenderer(connectionInfo, status, cache = null) {
     });
   }
   status("Camille 얼굴 준비 중");
-  const result = await execute(setup, { cache, lips }, "Colab 입 모양 모델 준비", 90000);
+  const setupTimeout = 90000;
+  const result = await execute(setup, { cache, lips }, "Colab 입 모양 모델 준비", setupTimeout);
   if (result?.verified !== true) {
     close();
     throw Error("Colab GPU 준비 응답 오류");
   }
+  try {
+    const boot = { event: "kernel.boot", createMs: createdAt - started,
+      upgradeMs: connectedAt - createdAt, setupMs: Date.now() - connectedAt };
+    // Download overlaps imports and CUDA. Only waitMs adds to the serial path.
+    for (const key of ["importsMs", "cudaMs", "waitMs", "weightsMs", "warmupMs", "pythonMs", "downloadMs"]) {
+      const ms = result.timing?.[key];
+      if (Number.isSafeInteger(ms) && ms >= 0 && ms <= setupTimeout) boot[key] = ms;
+    }
+    console.log(boot);
+  } catch { /* A verified renderer remains usable without telemetry. */ }
   return {
     close,
     async render(pcm, rate, reset) {

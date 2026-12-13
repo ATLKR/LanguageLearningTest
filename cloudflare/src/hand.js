@@ -35,17 +35,22 @@ const vertexShader = `
   attribute vec3 rest;
   varying vec3 n, tint, local;
   varying vec4 finger;
+  varying vec2 handUV;
   void main() {
     n = normalMatrix*normal;
     tint = color;
     local = rest;
     finger = pad;
+    handUV = uv;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);
   }
 `
 const fragmentShader = `
+  uniform sampler2D handMap;
+  uniform float detail;
   varying vec3 n, tint, local;
   varying vec4 finger;
+  varying vec2 handUV;
   float crease(float d) { return .7*(1.-smoothstep(.1,.97,abs(d)))+.3*exp2(-.18*d*d); }
   float patchLight(vec2 p) { return exp2(-dot(p,p)); }
   void main() {
@@ -91,6 +96,23 @@ const fragmentShader = `
     vec3 albedo = tint*(1.+vec3(.045,-.134,-.09)*pads);
     albedo *= 1.+nail*(vec3(.055,.09,.12)+.29*smoothstep(.936,.961,finger.y));
     float lines = folds*smoothstep(.12,.87,finger.z);
+    if (detail>0.) {
+      // Palm on the left, mirrored back on the right. Fade to the procedural
+      // skin at the silhouette and reject gray gutters on lower mip levels.
+      bool back = finger.z<0.;
+      vec2 st = vec2(back ? 1.-handUV.x : handUV.x,handUV.y);
+      vec3 sampleRGB = texture2D(handMap,st).rgb;
+      float coverage = smoothstep(.34,.74,abs(finger.z))*smoothstep(.12,.32,sampleRGB.r-sampleRGB.b);
+      float weight = detail*coverage*(1.-smoothstep(.95,.995,finger.y));
+      // Linear means of the two panels and forearm. Keep measured local
+      // variation, limiting highlights so the moving studio light still leads.
+      vec3 mean = back ? vec3(.617,.262,.156) : vec3(.665,.275,.181);
+      mean = mix(mean,vec3(.624,.278,.167),smoothstep(0.,28.,-y));
+      vec3 modulation = clamp(sampleRGB/mean,.54,1.42);
+      albedo = mix(albedo,tint*modulation,weight);
+      lines *= 1.-weight;
+      grain = mix(grain,.5,.7*weight);
+    }
     float specular = (.006+.006*grain+.023*nail)*pow(sheen,13.+8.*grain+22.*nail);
     gl_FragColor = vec4(albedo*shade*(.951+.098*grain-.16*lines)+specular,1.);
     #include <colorspace_fragment>
@@ -162,16 +184,20 @@ function geometry() {
   mesh.setAttribute('position', position)
   mesh.setAttribute('color', color)
   mesh.setAttribute('pad', pad)
+  const uv = new THREE.Float32BufferAttribute(new Float32Array(count*2),2)
+  mesh.setAttribute('uv',uv)
+  let mappedRoll
   const p = new THREE.Vector3(), u = p.clone(), v = p.clone()
   const joints = Array.from({length:14}, () => new THREE.Vector4())
   function pose(gesture, open, wave) {
     const up = gesture==='thumbs_up'
+    const thumbRoll = counts[gesture]===4 ? 0 : up ? 1 : -1
     let index = 0, nJoints = 0
     function ring(rx, rz, shade, nailAt = -1, row = null) {
       const thumb = index>=bases[4]
       // Opposition rolls the thumb. Keep the single IP crease on the pad
       // opposite the nail, even when the distal phalanx faces the camera.
-      const roll = thumb && counts[gesture]<4 ? (up ? 1 : -1) : 0
+      const roll = thumb ? thumbRoll : 0
       if (counts[gesture]<4 && (nailAt===.32 || nailAt===.58 || nailAt===.88))
         joints[nJoints++].set(p.x,p.y,p.z,rx)
       for (let j=0; j<sides; j++) {
@@ -305,7 +331,20 @@ function geometry() {
       const visible = 1-Math.min(.68,.63*occlusion)
       color.setXYZ(i,color.getX(i)*visible,color.getY(i)*visible,color.getZ(i)*visible)
     }
-    position.needsUpdate = color.needsUpdate = pad.needsUpdate = true
+    // Orthographic registration in mm. The thumb rotates by a quarter turn
+    // on opposition. Follow its nail and pad around each ring, never the camera.
+    if (mappedRoll!==thumbRoll) {
+      const thumb = bases[4]+2*sides
+      const rest = mesh.attributes.rest || position
+      for (let i=mappedRoll===undefined ? 0 : thumb; i<count; i++) {
+        const j = (i-thumb)%sides
+        const k = i<thumb ? i : i-j+(j+sides+thumbRoll*sides/4)%sides
+        uv.setXY(i,(95+rest.getX(k))/360,(195-rest.getY(k))/480)
+      }
+      uv.needsUpdate = pad.needsUpdate = true
+      mappedRoll = thumbRoll
+    }
+    position.needsUpdate = color.needsUpdate = true
   }
   // Grain and palm lines follow material points rather than the varying pose.
   pose('open_palm',1,0)
@@ -313,8 +352,24 @@ function geometry() {
   return {mesh, pose}
 }
 
-export function createHand(scene) {
-  let hand, surface, last, amount, lastWave
+export function createHand(scene,renderer) {
+  let hand, surface, last, amount, lastWave, readyAt, disposed = false
+  const uniforms = {handMap:{value:null},detail:{value:0}}
+  // The portrait is already ready. Decode the optional map independently,
+  // warm the GPU outside the animation loop and blend in a late arrival.
+  if (typeof Image!=='undefined') new THREE.TextureLoader().loadAsync('./hand.webp').then(map => {
+    if (disposed || map.image.width!==1086 || map.image.height!==1448) return map.dispose()
+    map.flipY = false
+    map.colorSpace = THREE.SRGBColorSpace
+    const upload = () => {
+      if (disposed) return map.dispose()
+      try { renderer?.initTexture?.(map) } catch { return map.dispose() }
+      uniforms.handMap.value = map
+      readyAt = performance.now()
+    }
+    if (globalThis.requestIdleCallback) requestIdleCallback(upload,{timeout:1000})
+    else setTimeout(upload,0)
+  }, () => {}) // An older bundle or offline cache still has the base material.
   return {
     update({cue,now,move,mode}) {
       const gesture = cue?.gesture
@@ -326,12 +381,13 @@ export function createHand(scene) {
       }
       if (!hand) {
         surface = geometry()
-        hand = new THREE.Mesh(surface.mesh,new THREE.ShaderMaterial({vertexColors:true,vertexShader,fragmentShader}))
+        hand = new THREE.Mesh(surface.mesh,new THREE.ShaderMaterial({uniforms,vertexColors:true,vertexShader,fragmentShader}))
         hand.scale.setScalar(3)
         hand.frustumCulled = false
         scene.add(hand)
       }
       hand.visible = true
+      if (uniforms.handMap.value) uniforms.detail.value = move ? smoothstep(now-readyAt,0,200) : 1
       const rise = move ? smoothstep(t,0,.53)*smoothstep(duration-t,0,.55) : 1
       const up = gesture==='thumbs_up'
       const open = move && !up ? smoothstep(t,0,.55)*smoothstep(duration-t,0,.49) : 1
@@ -348,6 +404,8 @@ export function createHand(scene) {
         -1300+rise*(up ? 1080 : 888)+move*6*sin(4*t),(up ? 290 : 174)-110*turn)
     },
     dispose() {
+      disposed = true
+      uniforms.handMap.value?.dispose()
       if (!hand) return
       scene.remove(hand)
       hand.geometry.dispose()

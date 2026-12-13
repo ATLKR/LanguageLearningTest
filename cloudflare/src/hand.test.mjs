@@ -144,16 +144,57 @@ test('the thumbnail faces out when opposed and the skin coordinates stay anchore
   for (const gesture of ['open_palm','thumbs_up','two','wave']) {
     hand.update({cue:{gesture,at:0},now:1000,move:1})
     const mesh = scene.children[0]
-    const {pad,normal,rest} = mesh.geometry.attributes
+    const {pad,normal,rest,uv} = mesh.geometry.attributes
     initial ??= rest.array.slice()
     assert.deepEqual(rest.array,initial)
     let nail
     for (let i=0; i<pad.count; i++) {
-      if (pad.getW(i)===1 && Math.abs(pad.getY(i)-.88)<.01 && pad.getZ(i)<-.99)
+      assert.ok(uv.getX(i)>0 && uv.getX(i)<.5 && uv.getY(i)>0 && uv.getY(i)<=1)
+      if (pad.getW(i)===1 && Math.abs(pad.getY(i)-.88)<.01 && pad.getZ(i)<-.99) {
+        // The same nail bed must stay registered through both directions of roll.
+        assert.ok(Math.abs((1-uv.getX(i))*1086-607)<1)
+        assert.ok(Math.abs(uv.getY(i)*1448-361)<1)
         nail = new THREE.Vector3().fromBufferAttribute(normal,i).applyQuaternion(mesh.quaternion)
+      }
     }
     const opposed = gesture==='thumbs_up' || gesture==='two'
     assert.ok(opposed ? nail.z>.8 : nail.z<-.8,gesture)
   }
   hand.dispose()
+})
+
+test('the optional skin loads off the render path and late uploads are discarded', async t => {
+  const idle = [], uploads = [], disposed = []
+  const renderer = {initTexture:map=>uploads.push(map)}
+  globalThis.Image = class {}
+  globalThis.requestIdleCallback = fn=>idle.push(fn)
+  t.after(() => {
+    delete globalThis.Image
+    delete globalThis.requestIdleCallback
+  })
+  t.mock.method(THREE.TextureLoader.prototype,'loadAsync',async () => {
+    const map = new THREE.Texture({width:1086,height:1448})
+    map.addEventListener('dispose',()=>disposed.push(map))
+    return map
+  })
+  const scene = new THREE.Scene(), hand = createHand(scene,renderer)
+  const frame = () => hand.update({cue:{gesture:'two',at:0},now:1000,move:0})
+  frame()
+  const {handMap,detail} = scene.children[0].material.uniforms
+  await Promise.resolve()
+  assert.equal(handMap.value,null)
+  assert.equal(detail.value,0)
+  idle.shift()()
+  frame()
+  assert.equal(handMap.value,uploads[0])
+  assert.equal(handMap.value.flipY,false)
+  assert.equal(handMap.value.colorSpace,THREE.SRGBColorSpace)
+  assert.equal(detail.value,1)
+  hand.dispose()
+  const late = createHand(scene,renderer)
+  await Promise.resolve()
+  late.dispose()
+  idle.shift()()
+  assert.equal(uploads.length,1)
+  assert.equal(disposed.length,2)
 })

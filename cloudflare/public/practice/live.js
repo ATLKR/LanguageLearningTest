@@ -187,6 +187,7 @@ function stop(message, replaced = false) {
   if (!s) return
   if (s.check) {
     const q = s.check
+    clearVideo(s)
     clearInterval(q.timer)
     q.pcm = q.image = null
     const lines = [message]
@@ -195,8 +196,13 @@ function stop(message, replaced = false) {
         '답변 자막 · ' + ($('tutor').textContent || '없음'), '동작 신호 · ' + ([...q.gestures].join(', ') || '없음'),
         '재생 완료 분량 ' + q.played.toFixed(2) + '초' +
         (q.delay == null ? '' : ' · 마지막 음성 감지 → 첫 재생 예약 ' + q.delay + 'ms (스피커 출력 지연 제외)'))
-      if (q.gpu) lines.push('GPU 입 모양 · 3D에 그린 고유 프레임 ' + q.rendered + ' · 시각 확인된 수신 ' +
-        s.timedFrames + ' · 120ms 초과 지연 ' + s.lateFrames + (s.gpu ? '' : ' · 기본 모드 전환'))
+      if (q.gpu) {
+        const f = q.frames
+        lines.push('GPU 입 모양 · 3D에 그린 고유 프레임 ' + f.rendered + ' · 시각 확인된 수신 ' +
+          s.timedFrames + ' · 120ms 초과 지연 ' + s.lateFrames + (s.gpu ? '' : ' · 기본 모드 전환'),
+          `대기 중 만료 ${f.expired} · 최신 동작으로 병합 ${f.merged} · 렌더 미표시 ${f.skipped} · 대기 중 종료 ${f.ended}`,
+          `고유 프레임 중 보조 렌더 ${f.recovered} · 재생 중 최대 화면 갱신 요청 간격 ${Math.round(f.gap * 1000)}ms`)
+      }
     }
     if (!document.hidden) {
       $('qualityResult').textContent = lines.join('\n')
@@ -427,16 +433,17 @@ function interrupt(s) {
     src.stop()
   }
   s.sources.clear()
-  s.anchors.clear()
-  s.chunks.length = s.video.length = 0
+  clearVideo(s)
+  s.chunks.length = 0
   s.next = s.output = 0
   s.turn = s.replay = false
   s.nextUser = s.nextTutor = false
-  s.pose = s.cue = s.pendingCue = null
+  s.cue = s.pendingCue = null
   if (s.check) {
     s.check.delay = null
     s.check.samples = s.check.reply.length = 0
-    s.check.played = s.check.rendered = s.timedFrames = s.lateFrames = 0
+    s.check.played = s.timedFrames = s.lateFrames = 0
+    s.check.frames = frameStats()
     s.check.gestures.clear()
   }
   $('user').textContent = $('tutor').textContent = ''
@@ -612,9 +619,71 @@ $('speed').onclick = () => {
 }
 
 const maxFrameLag = .12 // Seconds behind the audio clock. Never delay speech for video.
+function frameStats() {
+  return {rendered:0, recovered:0, expired:0, merged:0, skipped:0, ended:0, gap:0}
+}
+
+// Include a stalled tail even if the last audio buffer ends before the next draw.
+function frameGap(s) {
+  const f = s.check?.frames
+  if (f?.last == null) return
+  const now = Math.min(s.ctx.currentTime, s.next)
+  f.gap = Math.max(f.gap, now - f.last)
+  f.last = Math.max(f.last, now)
+}
+
+function clearVideo(s) {
+  clearTimeout(s.videoWake)
+  s.resumeVideo = null
+  const f = s.check?.frames
+  if (f) {
+    frameGap(s)
+    f.last = null
+    f.ended += s.video.length
+    if (s.pose && !s.pose.counted) f.skipped++
+  }
+  s.anchors.clear()
+  s.video.length = 0
+  s.pose = null
+}
+
+// Chrome can throttle even a visible canvas to 1 Hz. If two pose intervals
+// pass without rAF, follow the audio clock until normal callbacks return.
+function watchVideo(s, start) {
+  s.lastRAF = s.ctx.currentTime
+  let lastWake
+  function wake() {
+    if (active !== s || !s.gpu || !s.sources.size || s.replay || document.hidden) return
+    if (soundBlocked(s)) {
+      s.resumeVideo = wake
+      lastWake = undefined
+      return
+    }
+    s.resumeVideo = null
+    const now = s.ctx.currentTime
+    // The clock can stall before statechange, or drain before onended.
+    let wait = now === lastWake || now >= s.next ? .2 : s.lastRAF + .08 - now
+    lastWake = now
+    if (wait <= 0) {
+      if (now >= start) draw(s, true)
+      wait = s.pose && !s.pose.counted ? .012 : Math.min(.04, (s.video[0]?.at ?? now + .04) - now)
+    }
+    s.videoWake = setTimeout(wake, Math.max(8, Math.ceil(wait * 1000)))
+  }
+  s.videoWake = setTimeout(wake, Math.ceil((start - s.lastRAF) * 1000))
+}
+
 function animate() {
   requestAnimationFrame(animate)
   const s = active
+  if (s?.gpu && s.sources.size) {
+    s.lastRAF = s.ctx.currentTime
+    if (s.check) frameGap(s)
+  }
+  draw(s, false)
+}
+
+function draw(s, recovered) {
   const speaking = !!s?.sources.size
   let volume = 0, vowel = .4
   if (speaking) {
@@ -640,15 +709,32 @@ function animate() {
   if (s?.gpu) {
     const now = s.ctx.currentTime
     for (const [id, at] of s.anchors) if (now-at > 1) s.anchors.delete(id)
-    while (s.video.length && s.video[0].at <= now) s.pose = s.video.shift()
-    if (!speaking || (s.pose && now-s.pose.at > maxFrameLag)) s.pose = null
+    const f = s.check?.frames
+    // Batches can arrive out of order. Age on the audio clock, never rewind.
+    const previous = s.pose
+    while (s.video.length && s.video[0].at <= now) {
+      const next = s.video.shift()
+      if (now - next.at > maxFrameLag) {
+        if (f) f.expired++
+      } else if (s.pose && next.at <= s.pose.at) {
+        if (f) f.merged++
+      } else {
+        if (f && s.pose !== previous) f.merged++
+        s.pose = next
+      }
+    }
+    if (s.pose && now - s.pose.at > maxFrameLag) s.pose = null
+    if (f && previous && previous !== s.pose && !previous.counted) f.skipped++
   }
   try {
     const rendered = scene?.update({ speaking, listening:!s || !s.muted, volume, vowel, userVoice, pose:s?.pose?.data, mode:s?.mode,
-      thinking:!!s?.thinking, resumed:performance.now() < s?.resumedUntil, cue:s ? s.cue : preview })
-    if (rendered === true && s?.check && s.pose && !s.pose.counted) {
+      heldPose:s?.pose?.counted, thinking:!!s?.thinking, resumed:performance.now() < s?.resumedUntil, cue:s ? s.cue : preview })
+    if (rendered === true && s?.pose && !s.pose.counted) {
       s.pose.counted = true
-      s.check.rendered++
+      if (s.check) {
+        s.check.frames.rendered++
+        if (recovered) s.check.frames.recovered++
+      }
     }
   } catch { fallback() }
 }
@@ -660,6 +746,10 @@ function play(s, buf, id) {
   src.playbackRate.value = speed
   src.connect(s.meter)
   const start = Math.max(s.next, s.ctx.currentTime + (s.sources.size ? .005 : (s.gpu && !s.replay ? .22 : .06)))
+  if (s.gpu && !s.replay && !s.sources.size) {
+    if (s.check) s.check.frames.last = start
+    watchVideo(s, start)
+  }
   const reply = s.check?.lastVoice != null && s.silence > 0
   if (reply) s.check.delay ??= Math.round((start - s.check.lastVoice) * 1000)
   if (s.pendingCue && !s.replay) {
@@ -677,6 +767,7 @@ function play(s, buf, id) {
       else q.reply.length = 0
     }
     if (!s.sources.size) {
+      clearVideo(s)
       if (!s.turn) clearOverlap(s)
       s.replay = false
       controls(s)
@@ -693,8 +784,7 @@ $('repeat').onclick = () => {
   const s = active
   if (!s || $('repeat').disabled) return
   s.replay = true
-  s.anchors.clear()
-  s.video.length = 0
+  clearVideo(s)
   s.next = 0
   for (const buf of s.chunks) play(s, buf)
   controls(s)
@@ -735,9 +825,7 @@ function receive(s, msg) {
       } else status(msg.message)
       if (msg.gpu === false) {
         s.gpu = false
-        s.anchors.clear()
-        s.video.length = 0
-        s.pose = null
+        clearVideo(s)
       }
       break
     case 'error':
@@ -958,7 +1046,7 @@ async function start(saved, file) {
   const s = active = {
     provider:saved?.provider || choice().value, room, noiseWindow:[],
     attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started,
-    gpu, check:file ? {gpu, gestures:new Set(), played:0, rendered:0, samples:0, reply:[]} : null,
+    gpu, check:file ? {gpu, gestures:new Set(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
     muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
     timedFrames:0, lateFrames:0, level:0,
     next:0, input:0, output:0, noise:.003, overlap:[], quietUntil:0, silent:!!file || (saved?.silent ?? $('startMuted').checked)
@@ -983,13 +1071,16 @@ async function start(saved, file) {
     s.playback.connect(s.ctx.destination)
     s.pcm = new Float32Array(s.meter.fftSize)
     s.bins = new Uint8Array(s.meter.frequencyBinCount)
+    if (s.gpu) s.ctx.onstatechange = () => {
+      if (s.ctx.state === 'running') s.resumeVideo?.()
+      audioReady(s)
+    }
     if (s.check) {
       s.wait = setTimeout(() => { if (active === s) stop('점검 오디오를 준비하지 못했어요.') }, 10000)
       await Promise.all([s.ctx.resume(), prepareCheck(s.check, file)])
       clearTimeout(s.wait)
     } else if (s.gpu) {
       // Mobile autoplay may wait for a gesture. Never block GPU startup or a reattach on it.
-      s.ctx.onstatechange = () => audioReady(s)
       Promise.resolve(s.ctx.resume()).catch(() => {})
       try { sessionStorage.setItem(roomKey, JSON.stringify({provider:s.provider, room})) } catch {}
     } else await Promise.all([s.ctx.resume(), s.silent ? null : connectMic(s)])

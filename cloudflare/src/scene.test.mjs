@@ -108,6 +108,22 @@ assert.equal(scene.update(voice), true)
 assert.equal(scene.update(voice), undefined)
 time += 40
 assert.equal(scene.update({...voice,pose:gpu.subarray(1)}), false)
+// At 72 Hz a fixed 28 ms gate consumes three ticks and undershoots 25 fps.
+// Avoid redundant draws on fast panels while still delivering each new pose.
+for (const hz of [60,72,90,120]) {
+  time = 100
+  const model = await createCamille({clientHeight:480})
+  let drawn = -1, count = 0
+  for (let i=0; i*1000/hz<1840; i++) {
+    time = 100+i*1000/hz
+    const due = Math.floor((time-100)/40)
+    if (model.update({...voice,heldPose:drawn===due})) {
+      assert.equal(due,++drawn,`pose at ${hz} Hz`)
+      count++
+    }
+  }
+  assert.equal(count,46)
+}
 // A raised, open corner must still have a recessed surface behind it.
 await pose({speaking:true,volume:.3,...cue('smile')})
 assert.ok(arch.getY(15) > face.getY(415) && arch.getZ(15) < face.getZ(415))

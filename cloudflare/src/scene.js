@@ -172,7 +172,7 @@ export async function createCamille(canvas) {
   const archUV = cavity.attributes.uv.setUsage(THREE.DynamicDrawUsage)
   const teeth = archUV.array.slice()
   scene.add(mouth)
-  const hand = createHand(scene)
+  const hand = createHand(scene, renderer)
   const resize = new ResizeObserver(() => {
     if (!canvas.clientHeight) return
     camera.aspect = canvas.clientWidth / canvas.clientHeight
@@ -193,9 +193,13 @@ export async function createCamille(canvas) {
   let jaw = 0, round = 0, attention = 0, emphasis = 0, move = 1
   const start = performance.now()
   return {
-    update({speaking,listening,volume,vowel,userVoice,pose:gpu,mode='conversation',thinking,resumed,cue}) {
+    update({speaking,listening,volume,vowel,userVoice,pose:gpu,heldPose,mode='conversation',thinking,resumed,cue}) {
       const now = performance.now()
-      if (document.hidden || !canvas.clientHeight || now-last < (speaking ? 28 : 39)) return
+      if (gpu && gpu.length !== packetSize) gpu = null
+      // A fixed 28 ms gate misses 25 fps at 72 Hz. Leave a tick of slack for a
+      // fresh pose, and skip redundant draws unless the GPU stream stalls.
+      const interval = gpu ? (heldPose ? 72 : 24) : (speaking ? 28 : 39)
+      if (document.hidden || !canvas.clientHeight || now-last < interval) return
       const dt = Math.min(.1,(now-last)/1000), t = (now-start)/1000
       last = now
       move = reduced.matches ? 0 : damp(move,mode==='calm' ? .22 : 1,5,dt)
@@ -206,7 +210,6 @@ export async function createCamille(canvas) {
       curious = damp(curious,expression==='curious' ? move : 0,6,dt)
       if (reduced.matches) smile = surprise = curious = 0
       attention = damp(attention,listening && !speaking ? 1 : 0,3,dt)
-      if (gpu && gpu.length !== packetSize) gpu = null
       // Audio may already be scheduled when the cue starts. Keep the facial
       // reaction through speech, but let phonemes own the jaw and lip contour.
       const silent = !speaking && !gpu
