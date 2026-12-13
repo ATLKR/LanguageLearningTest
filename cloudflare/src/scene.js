@@ -41,7 +41,7 @@ const fragmentShader = `
 `
 
 export async function createCamille(canvas) {
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const loader = new THREE.TextureLoader()
   const [portrait, expression] = await Promise.all(['camille','expression'].map(name => loader.loadAsync('./' + name + '.webp')))
   for (const map of [portrait, expression]) {
@@ -101,11 +101,11 @@ export async function createCamille(canvas) {
   resize.observe(canvas)
   const angle = new THREE.Euler(), rotation = new THREE.Quaternion()
   const pivot = new THREE.Vector3(-24,84,-165), pt = new THREE.Vector3()
-  let last = 0, nextBlink = 2.4, nextNod = 2, nodAt = -4
-  let jaw = 0, round = 0, attention = 0
+  let last = 0, nextBlink = 2.4, nodAt = -4, voiced = 0, lastVoice = 0
+  let jaw = 0, round = 0, attention = 0, emphasis = 0, move = 1
   const start = performance.now()
   return {
-    update({speaking,listening,volume,vowel,userVoice,pose:gpu}) {
+    update({speaking,listening,volume,vowel,userVoice,pose:gpu,mode='conversation'}) {
       const now = performance.now()
       if (document.hidden || !canvas.clientHeight || now-last < (speaking ? 28 : 39)) return
       const dt = Math.min(.1,(now-last)/1000), t = (now-start)/1000
@@ -115,22 +115,30 @@ export async function createCamille(canvas) {
       jaw = gpu ? gpu[0]/255 : damp(jaw,speaking ? Math.min(1,volume*1.27) : 0,26,dt)
       round = damp(round,jaw*(.55-vowel),19,dt)
       const elapsed = t-nextBlink
-      uniforms.blink.value = elapsed < 0 || reduced ? 0 : sin(PI*Math.min(1,elapsed/.19))**.72
+      uniforms.blink.value = elapsed < 0 || reduced.matches ? 0 : sin(PI*Math.min(1,elapsed/.19))**.72
       if (elapsed > .2) nextBlink = t+2.7+Math.random()*3.7
-      if (listening && userVoice>.07 && !speaking && t>nextNod) {
-        nodAt = t+.13
-        nextNod = t+2.6+Math.random()*3.2
+      // Acknowledge a phrase once, after a pause. userVoice is microphone RMS × 8.
+      if (!listening || speaking || reduced.matches) voiced = 0
+      else if (userVoice>.022*8) {
+        voiced += dt
+        lastVoice = t
+      } else if (voiced && t-lastVoice>.25) {
+        if (voiced>.45 && t-nodAt>2) nodAt = t
+        voiced = 0
       }
       uniforms.jaw.value = jaw
-      const move = reduced ? 0 : 1, nod = Math.max(0,t-nodAt)
+      move = reduced.matches ? 0 : damp(move,mode==='calm' ? .22 : 1,5,dt)
+      emphasis = damp(emphasis,speaking ? volume : 0,5,dt)
+      const nod = Math.max(0,t-nodAt)
       const breath = move*(sin(1.39*t)+.32*sin(2.27*t))
-      angle.set(move*(.012*sin(t*.83)+.078*sin(8*nod)*exp(-3.5*nod)+.012*jaw),
-        move*(.024*sin(t*.58)+.009*sin(1.21*t)),move*(.016*sin(.67*t)-.023*attention))
+      angle.set(move*(.012*sin(t*.83)+.078*sin(8*nod)*exp(-3.5*nod)+.012*emphasis),
+        move*(.024*sin(t*.58)+.009*sin(1.21*t)-.014*emphasis),move*(.016*sin(.67*t)-.023*attention))
       rotation.setFromEuler(angle)
       const lean = move*attention*12
       function pose(buffer,i,x,y,z,h) {
         pt.set(x,y,z).sub(pivot).applyQuaternion(rotation).add(pivot)
-        buffer.setXYZ(i,x+h*(pt.x-x),y+h*(pt.y-y)+breath*(h*1.7+Math.max(0,-y/180)),z+h*(pt.z-z+lean))
+        const shoulders = z > -200 ? Math.max(0,-y/180) : 0
+        buffer.setXYZ(i,x+h*(pt.x-x),y+h*(pt.y-y)+breath*h*1.7+(breath+move*emphasis)*shoulders,z+h*(pt.z-z+lean))
       }
       for (let i=0;i<points.length;i++) {
         const {x,y,z,h,dx,dy,dz,lip,offset:k} = points[i]

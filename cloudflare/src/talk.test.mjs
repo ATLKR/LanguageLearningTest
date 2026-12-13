@@ -16,7 +16,15 @@ async function connect(t, renderer, provider = "gemini", continuous = false) {
     });
   }
   const client = socket(), upstream = socket();
-  t.mock.method(globalThis, "fetch", async () => ({ status: 101, webSocket: upstream }));
+  const turns = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url !== "https://api.openai.com/v1/responses") return { status: 101, webSocket: upstream };
+    turns.push(JSON.parse(init.body));
+    return Response.json({ status: "completed", output: [{
+      type: "function_call", name: "teach", call_id: "reply",
+      arguments: JSON.stringify({ mode: "conversation", transcript: "Salut", speech: "Bonjour !" }),
+    }] });
+  });
   const finish = t.mock.fn(() => client.close());
   const cleanup = await talk(client, { GEMINI_API_KEY: "example", OPENAI_API_KEY: "example" },
     provider, renderer, finish, continuous);
@@ -24,7 +32,7 @@ async function connect(t, renderer, provider = "gemini", continuous = false) {
   upstream.push(provider === "openai" ? { type: "session.started" } : { setupComplete: {} });
   client.push({ type: "start" });
   client.push(new ArrayBuffer(1280));
-  return { client, upstream, finish, cleanup };
+  return { client, upstream, finish, cleanup, turns };
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -69,36 +77,48 @@ test("audio, captions and end precede serial GPU results keyed to the first pack
   assert.equal(upstream.readyState, 3);
 });
 
-test("GPT starts responding during microphone input and discards late mobile samples", async t => {
-  const { client, upstream, finish } = await connect(t, null, "openai");
+test("GPT speaks only after a completed Astra turn and discards late microphone samples", async t => {
+  const { client, upstream, finish, turns } = await connect(t, null, "openai");
   assert.deepEqual(client.sent, [{ type: "ready", rate: 16000 }]);
   upstream.push({ type: "session.output_audio.delta", delta: "AP8=" });
-  assert.deepEqual(client.sent.map(e => e.type), ["ready", "reply", "audio"]);
-  const count = upstream.sent.length;
-  client.push(new ArrayBuffer(1280));
+  assert.equal(client.sent.length, 1);
   client.push({ type: "end" });
-  assert.equal(upstream.sent.length, count);
-  upstream.push({ type: "session.output_audio.delta", delta: btoa("\0".repeat(25600)) });
+  client.push(new ArrayBuffer(1280));
   await tick();
+  assert.equal(turns.length, 1);
+  assert.match(upstream.sent.at(-1).content, /<say>Bonjour !<\/say>/);
+  upstream.push({ type: "session.output_audio.delta", delta: "AP8=" });
+  assert.equal(client.sent.at(-1).type, "audio");
+  upstream.push({ type: "session.output_audio.delta", delta: btoa("\0".repeat(38400)) });
   assert.equal(client.sent.at(-1).type, "end");
   assert.equal(finish.mock.callCount(), 0);
 });
 
 test("continuous input stays open through reply, interruption, silence and turn end until mute", async t => {
-  const { client, upstream, finish } = await connect(t, null, "openai", true);
+  const { client, upstream, finish, turns } = await connect(t, null, "openai", true);
+  client.push({ type: "speech" });
+  client.push({ type: "pause" });
+  await tick();
   upstream.push({ type: "session.output_audio.delta", delta: "AP8=" });
+  assert.equal(client.sent.at(-1).type, "audio");
   client.push({ type: "interrupt" });
-  assert.deepEqual(client.sent.map(e => e.type), ["ready", "audio", "interrupt"]);
+  assert.deepEqual(client.sent.at(-1), { type: "interrupt", ack: true });
   client.push(new ArrayBuffer(1280));
-  upstream.push({ type: "session.output_audio.delta", delta: btoa("\0".repeat(25600)) });
-  assert.equal(client.sent.at(-1).type, "end");
+  upstream.push({ type: "session.output_audio.delta", delta: "AP8=" });
+  assert.equal(client.sent.at(-1).type, "interrupt");
   t.mock.timers.tick(61000);
   client.push(new ArrayBuffer(1280));
   client.push({ type: "end" });
   client.push(new ArrayBuffer(1280));
   client.push({ type: "start" });
   client.push(new ArrayBuffer(1280));
-  assert.equal(upstream.sent.filter(e => e.audio && atob(e.audio).length === 1280).length, 4);
+  client.push({ type: "speech" });
+  client.push({ type: "pause" });
+  await tick();
+  assert.equal(turns.length, 2);
+  const clip = turns[1].input.at(-1).content.find(c => c.type === "input_audio");
+  assert.equal(atob(clip.audio_url.split(",")[1]).length, 1280);
+  assert.ok(!upstream.sent.some(e => e.audio && atob(e.audio).length === 1280));
   assert.equal(finish.mock.callCount(), 0);
   for (let i = 0; i < 31000; i++) {
     t.mock.timers.tick(40);
@@ -107,6 +127,34 @@ test("continuous input stays open through reply, interruption, silence and turn 
   assert.equal(finish.mock.callCount(), 0);
   client.push({ type: "stop" });
   assert.equal(finish.mock.callCount(), 1);
+});
+
+test("Gemini shares only opted-in JPEG frames, at most once a second, independently of mute", async t => {
+  const { client, upstream, finish } = await connect(t, null, "gemini", true);
+  assert.equal(upstream.sent[0].setup.model, "models/gemini-4-live");
+  const frame = { type: "video", data: "/9j/2Q==" };
+  const video = () => upstream.sent.filter(e => e.realtimeInput?.video);
+  client.push(frame);
+  client.push({ type: "camera", enabled: true });
+  for (const data of [false, "broken", "/9j/!", "/9j/AA==", btoa("\xff\xd8\xff" + "x".repeat(49150) + "\xff\xd9")]) {
+    client.push({ type: "video", data });
+  }
+  assert.equal(video().length, 0);
+  client.push(frame);
+  t.mock.timers.tick(999);
+  client.push(frame);
+  assert.deepEqual(video(), [{ realtimeInput: { video: { mimeType: "image/jpeg", data: frame.data } } }]);
+  client.push({ type: "end" });
+  t.mock.timers.tick(1);
+  client.push(frame);
+  client.push({ type: "camera", enabled: false });
+  t.mock.timers.tick(1000);
+  client.push(frame);
+  assert.equal(video().length, 2);
+  upstream.push({ toolCall: { functionCalls: [{ id: "1", name: "set_mode", args: { mode: "immersion" } }] } });
+  assert.deepEqual(client.sent.at(-1), { type: "mode", mode: "immersion" });
+  assert.equal(upstream.sent.at(-1).toolResponse.functionResponses[0].id, "1");
+  assert.equal(finish.mock.callCount(), 0);
 });
 
 test("barge-in invalidates rendering, pending work and partial audio without resetting packet IDs", async t => {
@@ -218,11 +266,15 @@ test("interrupting a 160 ms GPT batch cannot hide a renderer disconnect", async 
   const render = t.mock.fn(async () => { throw Error("private"); });
   const { client, upstream } = await connect(t, { render }, "openai", true);
   const delta = btoa("a".repeat(5120));
+  client.push({ type: "speech" });
+  client.push({ type: "pause" });
+  await tick();
   upstream.push({ type: "session.output_audio.delta", delta });
   client.push({ type: "interrupt" });
   await tick();
   upstream.push({ type: "session.output_audio.delta", delta });
-  assert.deepEqual(client.sent.map(e => e.type), ["ready", "audio", "interrupt", "status", "audio"]);
+  assert.deepEqual(client.sent.map(e => e.type).filter(type => ["audio", "interrupt", "status"].includes(type)),
+    ["audio", "interrupt", "status"]);
   assert.equal(render.mock.callCount(), 1);
   assert.deepEqual(render.mock.calls[0].arguments, [delta, 16000, true]);
 });

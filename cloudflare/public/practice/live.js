@@ -26,7 +26,10 @@ function update() {
   $('credits').hidden = !wantsGPU
   $('gpuNote').hidden = !wantsGPU && !$('gpu').disabled
   $('begin').disabled = !choice() || (wantsGPU && !$('balance').checked)
-  $('begin').textContent = wantsGPU ? 'GPU 켜고 대화 시작' : '대화 시작'
+  $('begin').textContent = wantsGPU ? 'GPU 켜고 수업 시작' : '수업 시작'
+  $('cost').textContent = (choice()?.value === 'openai'
+    ? 'Astra가 발화 후 음성·영상을 분석하고 GPT-Live가 답해요. 두 모델과 검색은 별도 과금돼요.'
+    : 'Gemini 4 Live로 수업해요. 음성·영상과 검색은 사용량에 따라 과금돼요.') + ' 화면을 벗어나면 통화가 끝나요.'
 }
 
 async function loadOptions() {
@@ -81,6 +84,7 @@ loadOptions()
 function stop(message) {
   const s = active
   if (!s) return
+  cameraOff(s)
   active = null
   clearInterval(s.timer)
   clearTimeout(s.wait)
@@ -92,6 +96,9 @@ function stop(message) {
   if (s.ws?.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({type:'stop'}))
   s.ws?.close()
   $('user').textContent = $('tutor').textContent = ''
+  $('lessonMode').hidden = true
+  $('sources').hidden = true
+  $('sources').textContent = ''
   $('practice').hidden = true
   $('setup').hidden = $('privacy').hidden = false
   $('balance').checked = false
@@ -101,7 +108,7 @@ function stop(message) {
 }
 window.addEventListener('pagehide', () => stop('연습을 마쳤어요.'))
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && active) stop('화면을 벗어나 음성 연결을 종료했어요.')
+  if (document.hidden && active) stop('화면을 벗어나 통화를 종료했어요.')
 })
 $('finish').onclick = () => stop('연습을 마쳤어요.')
 
@@ -112,18 +119,123 @@ function clock(seconds) {
 
 function controls(s) {
   const playing = s.sources.size > 0
-  $('cut').hidden = !playing
+  $('cut').hidden = !playing && !s.thinking
   $('talk').disabled = !s.rate || s.asking
+  $('camera').disabled = !s.rate
   $('talk').textContent = s.muted ? '마이크 켜기' : '음소거'
   $('talk').classList.toggle('muted', s.muted)
-  $('repeat').disabled = playing || s.turn || !s.chunks.length
+  $('repeat').disabled = playing || s.turn || s.thinking || !s.chunks.length
   $('speed').disabled = playing || s.turn
-  if (s.rate) status(s.asking ? '마이크 권한 확인 중' : s.muted ? '마이크 꺼짐' :
+  if (s.rate) status(s.asking ? '마이크 권한 확인 중' : s.thinking ? 'Camille이 답을 준비하고 있어요.' : s.muted ? '마이크 꺼짐' :
     playing ? '언제든 말을 걸어도 돼요.' : '마이크 켜짐 · 바로 말해 보세요.')
 }
 
-function send(s, type) {
-  if (s.ws.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({type}))
+function send(s, type, fields) {
+  if (s.ws.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({type, ...fields}))
+}
+
+function cameraOff(s, message) {
+  const camera = s.camera
+  s.camera = null
+  clearInterval(camera?.timer)
+  camera?.stream?.getTracks().forEach(track => track.stop())
+  $('selfView').srcObject = null
+  $('selfView').hidden = true
+  $('camera').textContent = '카메라 켜기'
+  $('camera').classList.remove('sharing')
+  $('cameraNote').textContent = (message ? message + ' ' : '') + (s.provider === 'gemini'
+    ? '카메라를 켜면 Google에 초당 최대 한 장을 보내요.'
+    : '카메라를 켜면 말할 때 최근 화면을 Astra에 보내요.')
+  if (camera?.enabled) send(s, 'camera', {enabled:false})
+}
+
+function shareFrame(s) {
+  const view = $('selfView')
+  if (active !== s || !s.camera?.enabled || s.camera.track.muted || document.hidden || view.readyState < 2 ||
+      !view.videoWidth || !view.videoHeight || s.ws.bufferedAmount > 32000) return
+  try {
+    const canvas = s.camera.canvas
+    const ratio = Math.min(1, 480 / Math.max(view.videoWidth, view.videoHeight))
+    canvas.width = Math.round(view.videoWidth * ratio)
+    canvas.height = Math.round(view.videoHeight * ratio)
+    canvas.getContext('2d').drawImage(view, 0, 0, canvas.width, canvas.height)
+    let data = canvas.toDataURL('image/jpeg', .6).split(',')[1]
+    if (data?.length > 65536) data = canvas.toDataURL('image/jpeg', .35).split(',')[1]
+    if (data && data.length <= 65536) send(s, 'video', {data})
+  } catch {
+    cameraOff(s, '영상을 보낼 수 없어 카메라를 껐어요.')
+  }
+}
+
+$('camera').onclick = async () => {
+  const s = active
+  if (!s?.rate) return
+  if (s.camera) return cameraOff(s)
+  const camera = s.camera = {}
+  const view = $('selfView')
+  $('camera').textContent = '요청 취소'
+  $('cameraNote').textContent = '카메라 권한 확인 중'
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio:false, video:{facingMode:'user', width:{ideal:640}, height:{ideal:480}}
+    })
+    if (s.camera !== camera) return stream.getTracks().forEach(track => track.stop())
+    camera.stream = stream
+    camera.track = stream.getVideoTracks()[0]
+    camera.track.onended = () => {
+      if (s.camera === camera) cameraOff(s, '카메라 연결이 끊겼어요. 음성으로 계속할 수 있어요.')
+    }
+    view.srcObject = stream
+    view.hidden = false
+    await view.play()
+    if (s.camera !== camera) return
+    camera.canvas = document.createElement('canvas')
+    camera.enabled = true
+    $('camera').textContent = '카메라 끄기'
+    $('camera').classList.toggle('sharing', true)
+    $('cameraNote').textContent = s.provider === 'gemini'
+      ? 'Google에 영상 공유 중 · 음소거해도 계속돼요.'
+      : 'Astra에 발화별 최근 영상 공유 · 음소거와 별개예요.'
+    send(s, 'camera', {enabled:true})
+    shareFrame(s)
+    if (s.camera === camera) camera.timer = setInterval(() => shareFrame(s), 1050)
+  } catch {
+    if (s.camera === camera) cameraOff(s, '카메라 권한과 기기를 확인하세요. 음성으로 계속할 수 있어요.')
+  }
+}
+
+function showMode(s, mode) {
+  if (!['calm','conversation','immersion'].includes(mode)) return
+  s.mode = mode
+  $('lessonMode').textContent = '자동 · ' + mode[0].toUpperCase() + mode.slice(1)
+  $('lessonMode').hidden = false
+}
+
+function showSources(links, suggestions) {
+  if (!Array.isArray(links)) return
+  const panel = $('sources')
+  panel.textContent = ''
+  if (suggestions) {
+    // Only provider search suggestions go in this isolated, scriptless document.
+    const frame = document.createElement('iframe')
+    frame.title = 'Google 검색 제안'
+    frame.sandbox = 'allow-popups allow-popups-to-escape-sandbox'
+    frame.referrerPolicy = 'no-referrer'
+    frame.srcdoc = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'"><base target="_blank">` + suggestions
+    panel.append(frame)
+  }
+  for (const link of links.slice(0,5)) {
+    if (!URL.canParse(link?.url)) continue
+    const url = new URL(link.url)
+    if (url.protocol !== 'https:' || url.username || url.password) continue
+    const a = document.createElement('a')
+    a.href = url.href
+    a.rel = 'noopener noreferrer'
+    a.target = '_blank'
+    a.textContent = link.title || url.hostname
+    panel.append(a)
+  }
+  panel.hidden = !panel.childElementCount
 }
 
 function interrupt(s) {
@@ -143,6 +255,11 @@ function interrupt(s) {
 
 $('cut').onclick = () => {
   const s = active
+  if (s?.thinking) {
+    send(s, 'interrupt')
+    s.thinking = false
+    return interrupt(s)
+  }
   if (!s?.sources.size) return
   if (!s.replay && s.turn) {
     send(s, 'interrupt')
@@ -160,8 +277,31 @@ function micPacket(s, data) {
   let energy = 0
   for (const value of samples) energy += value * value
   s.input = Math.sqrt(energy / samples.length) / 32768
+  // ponytail: calibrate steady room noise only. Variable background speech needs a dedicated VAD.
+  if (s.provider === 'openai' && !s.sources.size) {
+    const room = s.room
+    room.push(s.input)
+    if (room.length === 25) {
+      const floor = Math.min(...room)
+      if (floor < .06 && Math.max(...room) < floor * 1.5) s.noise = floor
+      room.length = 0
+    }
+  }
   const speech = s.input > Math.max(.022, s.noise * 3, s.output * .3)
   if (!speech && !s.sources.size) s.noise += .04 * (s.input - s.noise)
+  // The mic worklet emits 40 ms packets. Retain the onset in the Worker.
+  if (s.provider === 'openai') {
+    s.voiced = speech ? (s.voiced || 0) + 1 : 0
+    if (!s.recording && s.voiced >= 3) {
+      s.recording = true
+      send(s, 'speech')
+    }
+    s.silence = speech ? 0 : (s.silence || 0) + 1
+    if (s.recording && s.silence >= (s.mode === 'calm' ? 35 : s.mode === 'immersion' ? 16 : 24)) {
+      s.recording = false
+      send(s, 'pause')
+    }
+  }
   s.loud = speech && (s.sources.size || s.turn) ? s.loud + 1 : 0
   const now = s.ctx.currentTime
   if (s.loud >= 3) {
@@ -193,6 +333,9 @@ async function connectMic(s) {
 
 function setMuted(s, muted) {
   s.muted = muted
+  s.room = []
+  s.recording = false
+  s.voiced = s.silence = 0
   s.input = s.loud = 0
   s.track.enabled = !muted
   send(s, muted ? 'end' : 'start')
@@ -260,7 +403,7 @@ function animate() {
     if (!speaking || (s.pose && now-s.pose.at > maxFrameLag)) s.pose = null
   }
   try {
-    scene?.update({ speaking, listening:!s || !s.muted, volume, vowel, userVoice, pose:s?.pose?.data })
+    scene?.update({ speaking, listening:!s || !s.muted, volume, vowel, userVoice, pose:s?.pose?.data, mode:s?.mode })
   } catch { fallback() }
 }
 requestAnimationFrame(animate)
@@ -297,6 +440,21 @@ $('repeat').onclick = () => {
 function receive(s, msg) {
   const now = s.ctx.currentTime
   switch (msg.type) {
+    case 'thinking':
+      s.thinking = msg.active
+      if (s.thinking) {
+        $('avatarStatus').hidden = true
+        $('user').textContent = $('tutor').textContent = ''
+        $('sources').hidden = true
+      }
+      controls(s)
+      break
+    case 'mode':
+      showMode(s, msg.mode)
+      break
+    case 'sources':
+      showSources(msg.links, msg.suggestions)
+      break
     case 'status':
       if (s.gpu || s.rate) {
         $('avatarStatus').hidden = false
@@ -334,6 +492,7 @@ function receive(s, msg) {
       if (!['user','tutor'].includes(msg.role) || (msg.role === 'tutor' && (s.skipTurn || now < s.quietUntil))) break
       if (msg.role === 'user' && $('tutor').textContent && !s.turn) {
         $('user').textContent = $('tutor').textContent = ''
+        $('sources').hidden = true
       }
       $(msg.role).textContent += msg.text
       const panel = $('captions')
@@ -380,6 +539,7 @@ function receive(s, msg) {
 $('begin').onclick = async () => {
   if (active || !choice() || $('begin').disabled) return
   const s = active = {
+    provider:choice().value, room:[],
     gpu:$('gpu').checked, muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
     next:0, input:0, output:0, noise:.003, loud:0, quietUntil:0, silent:$('startMuted').checked
   }
@@ -387,6 +547,8 @@ $('begin').onclick = async () => {
   $('practice').hidden = false
   $('avatarStatus').hidden = !s.gpu
   $('avatarStatus').textContent = ''
+  showMode(s, 'conversation')
+  cameraOff(s)
   controls(s)
   status(s.gpu || s.silent ? '오디오 준비 중' : '마이크 권한 확인 중')
   try {
@@ -403,7 +565,7 @@ $('begin').onclick = async () => {
     if (active !== s) return
     const url = new URL('/api/live', location.href)
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    url.searchParams.set('provider', choice().value)
+    url.searchParams.set('provider', s.provider)
     url.searchParams.set('gpu', s.gpu ? '1' : '0')
     url.searchParams.set('continuous', '1')
     status(s.gpu ? '얼굴이 준비되면 대화를 시작해요.' : '음성 모델 연결 중')

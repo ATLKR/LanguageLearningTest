@@ -114,7 +114,7 @@ export async function talk(client, env, provider, renderer, finish, continuous =
       phase = "idle";
       return send(renderer ? { ...event, gpu: true } : event);
     }
-    if (event.type === "caption" || event.type === "status") return send(event);
+    if (["caption", "status", "mode", "sources", "thinking"].includes(event.type)) return send(event);
     if (event.type === "interrupt") {
       output = 0;
       if (phase === "waiting") {
@@ -162,13 +162,31 @@ export async function talk(client, env, provider, renderer, finish, continuous =
       }
       return voice.audio(data);
     }
-    let type;
-    if (typeof data === "string" && data.length <= 80) {
-      try { type = JSON.parse(data)?.type; }
+    let message;
+    if (typeof data === "string" && data.length <= 65600) {
+      try { message = JSON.parse(data); }
       catch { return stop("대화 요청을 읽을 수 없어요."); }
     }
+    const type = message?.type;
     if (type === "stop") return stop();
-    if (type === "interrupt" && continuous) return interrupt(true);
+    if (continuous && phase !== "connecting") {
+      if (type === "interrupt") {
+        voice.interrupt();
+        output = 0;
+        return interrupt(true);
+      }
+      if (type === "camera" && typeof message.enabled === "boolean") return voice.camera(message.enabled);
+      if (type === "video") {
+        const frame = message.data;
+        if (typeof frame !== "string" || frame.length > 65536 || !frame.startsWith("/9j/")) return;
+        try { if (!atob(frame).endsWith("\xff\xd9")) return; } catch { return; }
+        return voice.video(frame);
+      }
+      if (provider === "openai" && phase === "listening") {
+        if (type === "speech") return voice.speech();
+        if (type === "pause") return voice.pause();
+      }
+    }
     if (type === "start" && phase === "idle") {
       phase = "listening";
       if (!continuous) {

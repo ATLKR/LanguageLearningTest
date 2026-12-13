@@ -19,15 +19,24 @@ function endpoint() {
 function service(t) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
   const first = endpoint(), next = endpoint(), events = [];
-  const connect = t.mock.method(globalThis, "fetch", async () => ({ status: 101, webSocket: first.socket }));
-  connect.mock.mockImplementationOnce(async () => ({ status: 101, webSocket: next.socket }), 1);
-  return { ...first, next, connect, events, emit: e => events.push(e) };
+  const requests = [];
+  const connect = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "https://api.openai.com/v1/responses") {
+      requests.push(JSON.parse(init.body));
+      return Response.json({ status: "completed", output: [{
+        type: "function_call", name: "teach", call_id: "turn",
+        arguments: JSON.stringify({ mode: "calm", transcript: "Merci", speech: "Très bien !" }),
+      }] });
+    }
+    return { status: 101, webSocket: (first.socket.readyState === 1 ? first : next).socket };
+  });
+  return { ...first, next, connect, events, requests, emit: e => events.push(e) };
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test("GPT-Live sends paced silence only while muted and groups speech by measured silence", async t => {
-  const { connect, sent, events, incoming, socket, emit } = service(t);
+test("GPT-Live receives only paced silence and Astra's readout, even when the microphone is open", async t => {
+  const { connect, sent, events, incoming, socket, requests, emit } = service(t);
   const voice = await openVoice({ OPENAI_API_KEY: "example", OPENAI_LIVE_URL: "wss://voice.example/live" }, "openai", emit);
   assert.equal(connect.mock.calls[0].arguments[0], "https://voice.example/live");
   assert.equal(connect.mock.calls[0].arguments[1].redirect, "manual");
@@ -41,16 +50,23 @@ test("GPT-Live sends paced silence only while muted and groups speech by measure
   const delta = data => incoming({ type: "session.output_audio.delta", delta: data });
   delta(quiet);
   voice.start();
-  voice.audio(new Uint8Array([0, 255]).buffer);
+  const pcm = new Uint8Array(6400).fill(123);
+  voice.audio(pcm.buffer);
   t.mock.timers.tick(80);
   assert.equal(sent.length, 3);
-  assert.deepEqual(sent[2], { type: "session.input_audio.append", audio: "AP8=" });
+  assert.deepEqual(sent[2], { type: "session.input_audio.append", audio: quiet });
   voice.end();
+  await tick();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].input.at(-1).content.find(c => c.type === "input_audio").audio_url,
+    "data:audio/pcm;base64," + btoa("{".repeat(pcm.length)));
+  assert.equal(sent.at(-1).type, "session.instructions.append");
+  assert.match(sent.at(-1).content, /<say>Très bien !<\/say>/);
   incoming({ type: "session.output_transcript.delta", delta: "Très bien !" });
   delta("AP8=");
-  for (let i = 0; i < 14; i++) delta(quiet);
-  assert.equal(events[1].text, "Très bien !");
-  assert.equal(events.filter(e => e.type === "audio").length, 11);
+  for (let i = 0; i < 18; i++) delta(quiet);
+  assert.equal(events.find(e => e.role === "tutor").text, "Très bien !");
+  assert.equal(events.filter(e => e.type === "audio").length, 16);
   assert.deepEqual(events.at(-1), { type: "end" });
   voice.close();
   assert.equal(sent.at(-1).type, "session.close");
@@ -129,7 +145,7 @@ test("Gemini never falls back to a blank conversation without a usable checkpoin
   assert.deepEqual(events.map(e => e.type), ["ready", "error"]);
 });
 
-test("GPT renews only confirmed expiry with unchanged settings and a visible new-context notice", async t => {
+test("GPT renews only confirmed expiry without replaying raw microphone data to the speech model", async t => {
   const { sent, incoming, next, events, connect, emit } = service(t);
   const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
   incoming({ type: "session.started" });
@@ -142,9 +158,9 @@ test("GPT renews only confirmed expiry with unchanged settings and a visible new
   assert.deepEqual(next.sent, [sent[0]]);
   assert.equal(next.sent[0].session.store, false);
   next.incoming({ type: "session.started" });
-  assert.equal(next.sent[1].audio, "AQA=");
+  t.mock.timers.tick(80);
+  assert.equal(atob(next.sent[1].audio), "\0".repeat(2560));
   assert.deepEqual(events.map(e => e.type), ["ready", "status"]);
-  assert.match(events[1].message, /이전 대화/);
   next.incoming({ type: "session.closed", reason: "connection_lost" });
   await tick();
   assert.equal(connect.mock.callCount(), 2);
@@ -216,28 +232,79 @@ test("hands-free Gemini interrupts playback, ignores a canceled tail and keeps l
   voice.close();
 });
 
-test("hands-free GPT-Live stays duplex and ends audible output once even if silence packets stop", async t => {
-  const { sent, events, incoming, emit } = service(t);
+test("Astra uses recent camera frames and text history, while muting and camera off respect their own boundaries", async t => {
+  const { sent, events, incoming, emit, requests } = service(t);
   const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
   incoming({ type: "session.started" });
   voice.start();
-  const pcm = new Uint8Array([0, 255]).buffer;
-  voice.audio(pcm);
+  const jpeg = btoa("\xff\xd8\xff\xd9");
+  voice.camera(true);
+  for (let i = 0; i < 5; i++) {
+    t.mock.timers.tick(1050);
+    voice.video(jpeg);
+  }
+  const say = () => {
+    voice.speech();
+    voice.audio(new Uint8Array(6400).fill(12).buffer);
+    voice.pause();
+    return tick();
+  };
+  await say();
+  const images = req => req.input.at(-1).content.filter(c => c.type === "input_image");
+  assert.equal(images(requests[0]).length, 4);
+  assert.ok(events.some(e => e.type === "mode" && e.mode === "calm"));
+  assert.ok(events.some(e => e.role === "user" && e.text === "Merci"));
   incoming({ type: "session.output_audio.delta", delta: "AP8=" });
-  voice.audio(pcm);
-  incoming({ type: "session.input_transcript.delta", delta: "Merci" });
   t.mock.timers.tick(2000);
-  assert.deepEqual(events.map(e => e.type), ["ready", "audio", "caption", "end"]);
-  assert.deepEqual(sent.slice(1).map(e => e.type), ["session.input_audio.append", "session.input_audio.append"]);
-  incoming({ type: "session.output_audio.delta", delta: "AP8=" });
-  incoming({ type: "session.output_audio.delta", delta: btoa("\0".repeat(25600)) });
+  assert.deepEqual(events.filter(e => ["audio", "end"].includes(e.type)).map(e => e.type), ["audio", "end"]);
+  voice.camera(false);
+  voice.video(jpeg);
+  await say();
+  assert.deepEqual(images(requests[1]), []);
+  assert.ok(requests[1].input.some(m => m.role === "user" && m.content[0].text === "Merci" &&
+    m.content[0].prompt_cache_breakpoint.mode === "explicit"));
+  assert.ok(requests[1].input.some(m => m.role === "assistant" && m.content === "Très bien !"));
   voice.end();
-  t.mock.timers.tick(30000);
-  assert.deepEqual(events.slice(4).map(e => e.type), ["audio", "audio", "end"]);
-  assert.equal(atob(sent.at(-1).audio), "\0".repeat(2560));
+  await say();
+  assert.equal(requests.length, 2);
+  assert.ok(sent.filter(m => m.audio).every(m => atob(m.audio) === "\0".repeat(2560)));
+  voice.close();
+});
+
+test("an extended utterance retains its ending and unmuting preserves the delayed speech fallback", async t => {
+  const { incoming, emit, events, requests } = service(t);
+  const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
+  incoming({ type: "session.started" });
   voice.start();
-  voice.audio(pcm);
-  assert.equal(sent.at(-1).audio, "AP8=");
+  voice.speech();
+  for (let i = 0; i < 1510; i++) voice.audio(new ArrayBuffer(1280));
+  voice.audio(new Uint8Array([35, 0]).buffer);
+  await voice.pause();
+  assert.equal(requests.length, 1);
+  const clip = requests[0].input.at(-1).content.find(c => c.type === "input_audio");
+  assert.ok(atob(clip.audio_url.split(",")[1]).endsWith("#\0"));
+  voice.end();
+  voice.start();
+  t.mock.timers.tick(12000);
+  assert.ok(events.some(e => e.role === "tutor" && e.text === "Très bien !"));
+  voice.close();
+});
+
+test("barge-in cancels pending Astra input before a stale readout reaches GPT-Live", async t => {
+  const { connect, sent, incoming, events, emit } = service(t);
+  const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
+  incoming({ type: "session.started" });
+  voice.start();
+  voice.speech();
+  voice.audio(new Uint8Array(6400).fill(12).buffer);
+  voice.pause();
+  const request = connect.mock.calls.at(-1).arguments;
+  assert.equal(request[0], "https://api.openai.com/v1/responses");
+  voice.interrupt();
+  await tick();
+  assert.equal(request[1].signal.aborted, true);
+  assert.ok(!sent.some(m => m.content?.includes("<say>")));
+  assert.ok(!events.some(e => ["audio", "error", "mode"].includes(e.type)));
   voice.close();
 });
 

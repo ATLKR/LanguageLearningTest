@@ -31,9 +31,15 @@ export default {
       const asset = await env.ASSETS.fetch(request);
       const headers = new Headers(asset.headers);
       headers.set("Referrer-Policy", "no-referrer");
-      headers.set("Permissions-Policy", "microphone=(self), camera=()");
+      headers.set("Permissions-Policy", "microphone=(self), camera=(self)");
+      if (asset.ok && ["/practice/camille.webp", "/practice/expression.webp"].includes(path)) {
+        headers.set("Cache-Control", "public, max-age=86400");
+      } else {
+        headers.set("Cache-Control", "no-cache");
+      }
       headers.set("Content-Security-Policy", "default-src 'self'; connect-src 'self' blob: " +
-        url.origin.replace(/^http/, "ws") + "; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'");
+        url.origin.replace(/^http/, "ws") + "; img-src 'self' data: blob:; media-src 'self' blob:; " +
+        "frame-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
       return new Response(asset.body, { status: asset.status, headers });
     }
 

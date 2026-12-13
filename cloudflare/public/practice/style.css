@@ -75,6 +75,18 @@ main:has(#practice:not([hidden])) #clock { display: flex }
 }
 #camille3d { position: absolute; inset: 0; width: 100%; height: 100%; visibility: hidden }
 #screen.live3d #camille3d { visibility: visible }
+#selfView {
+  position: absolute; top: 12px; right: 12px;
+  width: 25%; max-height: 40%;
+  object-fit: contain; transform: scaleX(-1);
+  border-radius: 14px; border: 2px solid #ffffffcf;
+  background: var(--ink); box-shadow: 0 3px 14px #193b3740;
+}
+#lessonMode {
+  border-radius: 20px; padding: 5px 11px;
+  color: var(--teal); background: #e4eee6;
+  font-size: .82rem; font-weight: 600;
+}
 #screen::after {
   content: ""; position: absolute; inset: 70% 0 0; pointer-events: none;
   background: linear-gradient(transparent, #181f1dc2);
@@ -154,7 +166,16 @@ summary, .logout { padding-block: 9px }
 .logout { margin-left: auto; color: var(--muted) }
 
 #status { font-weight: 600; color: var(--teal); padding-bottom: 10px; text-align: center; font-size: .95rem }
-#avatarStatus { text-align: center }
+#avatarStatus, #cameraNote { text-align: center }
+#cameraNote { margin-top: 10px; text-wrap: balance }
+#sources { display: flex; gap: 8px; overflow-x: auto; padding: 5px; margin-bottom: 8px; align-items: center }
+#sources iframe { border: 0; height: 72px; flex: 0 0 75%; min-width: 0 }
+#sources iframe:only-child { flex-basis: 100% }
+#sources a {
+  flex: none; max-width: 85%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; font-size: .85rem;
+}
+#sources a::before { content: '↗ '; color: var(--rust) }
 #captions {
   height: clamp(90px, 16svh, 182px);
   margin: 5px 0 16px;
@@ -167,13 +188,17 @@ summary, .logout { padding-block: 9px }
 #user { color: var(--muted); margin: 5px 0; font-size: .95rem }
 #tutor { font: 1.55rem/1.28 var(--serif); text-wrap: pretty }
 .controls { grid-template-columns: 1fr .78fr 1fr; gap: 8px; font-size: .87rem }
-.actions { grid-template-columns: 1.55fr 1fr; margin-top: 12px }
+.actions { grid-template-columns: 1.25fr 1.25fr .85fr; margin-top: 6px; gap: 8px }
+.actions button { font-size: .96rem; gap: 6px }
+#camera { background: #fffdf8 }
+#camera.sharing { color: white; background: var(--teal); border-color: var(--teal) }
 #finish { background: #f7e4dc; color: #943924; border-color: transparent; gap: 10px }
 #talk.muted { background: #725039 }
-#begin::before, #finish::before, #talk::before, #repeat::before, #speed::before {
+#begin::before, #finish::before, #talk::before, #camera::before, #repeat::before, #speed::before {
   content: ""; flex: none; width: 18px; height: 18px; background: currentColor;
   mask: var(--icon) center / contain no-repeat;
 }
+#camera::before { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Crect x='2' y='6' width='14' height='12' rx='3'/%3E%3Cpath d='M16 10l6-3v10l-6-3Z'/%3E%3C/svg%3E") }
 #finish::before { width: 21px; height: 21px; --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M1 11Q12 3 23 11Q25 13 21 17L16 15V12Q12 11 8 12V15L3 17Q-1 13 1 11'/%3E%3C/svg%3E") }
 #talk::before { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Crect x='9' y='2' width='6' height='13' rx='3'/%3E%3Cpath d='M5 11a7 7 0 0 0 14 0M12 18v4'/%3E%3C/svg%3E") }
 #repeat::before { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 4v6h6M4 10a8 8 0 1 1 1 6'/%3E%3C/svg%3E") }
@@ -183,6 +208,10 @@ summary, .logout { padding-block: 9px }
   .primary:enabled:hover, #login:hover { background: #0d443e }
 }
 @media (max-width: 379px) {
+  #lessonMode { font-size: .75rem; padding: 4px 7px }
+  .actions button { font-size: .83rem; padding-inline: 2px }
+  .actions button::before { display: none }
+  h1 svg { display: none }
   footer { gap: 4px 10px; font-size: .76rem }
   .controls button { gap: 4px; font-size: .8rem }
   .byline span { font-size: 1.12rem }
@@ -193,8 +222,8 @@ summary, .logout { padding-block: 9px }
   main:has(#practice:not([hidden])) .studio { gap: 12px; margin: 12px auto }
   #practice { position: relative }
   .actions { position: sticky; bottom: env(safe-area-inset-bottom); background: var(--paper); padding-block: 4px }
-  .intro { display: none }
-  #setup h2 { margin-bottom: 12px; text-align: center }
+  #setup h2, .intro { text-align: center }
+  .intro { text-wrap: balance; font-size: .81rem; margin: 8px 0 12px }
   #setup legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 }
 @media (max-height: 700px) and (max-width: 799px) {
@@ -202,6 +231,10 @@ summary, .logout { padding-block: 9px }
   .studio { margin: 10px auto; gap: 10px }
   main:has(#practice:not([hidden])) #screen { width: min(100%, 44svh) }
   #captions { height: 13svh; margin: 4px 0 8px }
+}
+@media (max-width: 799px) and (max-height: 860px) and (orientation: portrait) {
+  main:has(#sources:not([hidden])) #screen { width: min(100%, 36svh) }
+  main:has(#sources:not([hidden])) #captions { height: 11svh; margin-block: 4px }
 }
 @media (min-width: 800px), (orientation: landscape) and (min-width: 480px) and (max-height: 500px) {
   main { max-width: 75rem; padding-inline: clamp(28px, 6vw, 78px) }
@@ -229,6 +262,8 @@ summary, .logout { padding-block: 9px }
   footer { gap: 26px }
 }
 @media (orientation: landscape) and (max-height: 500px) {
+  .actions button::before { display: none }
+  .actions button { font-size: .82rem; min-height: 44px; padding-inline: 2px }
   main:has(#practice:not([hidden])) header { min-height: 43px }
   main:has(#practice:not([hidden])) .studio { margin: 8px auto; gap: 16px }
   main:has(#practice:not([hidden])) #screen { width: min(100%, 70svh); aspect-ratio: 1 }
