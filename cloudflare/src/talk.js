@@ -218,7 +218,7 @@ export async function talk(client, env, provider, renderer, finish, continuous =
   }
 
   try {
-    voice = await openVoice(env, provider, emit, continuous, () => !client.detached, client.fastCheck === true);
+    voice = await openVoice(env, provider, emit, continuous, () => !client.detached);
     if (phase === "closed") voice?.close();
     else if (client.readyState !== 1) cleanup();
     else {

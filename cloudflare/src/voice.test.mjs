@@ -58,7 +58,6 @@ test("GPT-Live receives only paced silence and Astra's readout, even when the mi
   voice.end();
   await tick();
   assert.equal(requests.length, 1);
-  assert.ok(!("service_tier" in requests[0]));
   assert.equal(requests[0].input.at(-1).content.find(c => c.type === "input_audio").audio_url,
     "data:audio/pcm;base64," + btoa("{".repeat(pcm.length)));
   assert.equal(sent.at(-1).type, "session.instructions.append");
@@ -74,34 +73,6 @@ test("GPT-Live receives only paced silence and Astra's readout, even when the mi
   incoming({ type: "session.closed" });
   assert.equal(socket.readyState, 3);
   assert.equal(events.filter(e => e.type === "error").length, 0);
-});
-
-for (const again of ["multi-pause", "expired"]) test("one-shot Fast cannot restart after " + again, async t => {
-  const { connect, sent, requests, incoming, emit } = service(t);
-  const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true, () => true, true);
-  assert.equal(sent[0].session.model, "gpt-live-1.1");
-  assert.ok(!("service_tier" in sent[0].session));
-  incoming({ type: "session.started" });
-  voice.start();
-  voice.camera(true);
-  voice.video("/9j/2Q==");
-  const say = () => {
-    voice.speech();
-    voice.audio(new ArrayBuffer(1280));
-    return voice.pause();
-  };
-  const first = say();
-  if (again === "multi-pause") await say();
-  await first;
-  if (again === "expired") incoming({ type: "session.closed", reason: "expired" });
-  voice.end();
-  voice.start();
-  await say();
-  await tick();
-  assert.equal(connect.mock.callCount(), 2);
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].service_tier, "fast");
-  voice.close();
 });
 
 test("GPT readout stays interruptible through leading silence and measures only the first voiced packet", async t => {

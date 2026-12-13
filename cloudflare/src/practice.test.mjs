@@ -36,12 +36,11 @@ class AudioContext {
   }
 }
 class WebSocket {
-  static opened = 0;
   static CONNECTING = 0;
   static OPEN = 1;
   readyState = 1;
   sent = [];
-  constructor(url) { WebSocket.opened++; ws = this; this.url = url; }
+  constructor(url) { ws = this; this.url = url; }
   send(data) {
     this.last = typeof data === "string" ? JSON.parse(data) : {type:"pcm"};
     this.sent.push(this.last.type);
@@ -710,7 +709,7 @@ const sample = {size:wav.length, arrayBuffer:async () => wav.buffer};
 const select = (file = sample) => {
   ui.diagnostics.open = true;
   ui.sample.files = [file];
-  return ui.sample.onchange();
+  ui.sample.onchange();
 };
 let packet, limit, captures = 0;
 browser.navigator.mediaDevices.getUserMedia = () => { captures++; throw Error(); };
@@ -1287,55 +1286,4 @@ for (let i=0; i<40; i++) packet();
 assert.match(ui.qualityResult.textContent,/감지하지 못해/);
 assert.doesNotMatch(ui.qualityResult.textContent,/Salut|wave|마쳤어요/);
 assert.equal(ws.sent.at(-1),"stop");
-assert.equal(captures,0);
-
-// The one-shot comparison requires a separate explicit action on a valid sample.
-const beforeFast = ws;
-const previousOpens = WebSocket.opened;
-assert.equal(beforeFast.url.searchParams.has("check"),false);
-const fastWav = Buffer.alloc(44 + 85649 * 2);
-wav.copy(fastWav,0,0,44);
-fastWav.writeUInt32LE(fastWav.length-8,4);
-fastWav.writeUInt32LE(fastWav.length-44,40);
-const fastSample = {size:fastWav.length,arrayBuffer:async () => fastWav.buffer};
-provider.value = "openai";
-ui.makeClip.checked = false;
-for (const invalid of [sample,fastSample]) {
-  await select(invalid);
-  assert.equal(ui.fastCheck.hidden,true);
-  await ui.fastCheck.onclick();
-}
-fastWav.fill(16,44);
-fastWav.writeUInt16LE(1,32);
-await select(fastSample);
-assert.equal(ui.fastCheck.disabled,true);
-await ui.fastCheck.onclick();
-fastWav.writeUInt16LE(2,32);
-await select(fastSample);
-for (const [option,key,value] of [[provider,"value","gemini"],[ui.gpu,"checked",true],
-  [ui.makeClip,"checked",true],[ui.diagnostics,"hidden",true]]) {
-  const prior = option[key];
-  option[key] = value;
-  await ui.fastCheck.onclick();
-  option[key] = prior;
-}
-ui.setup.onchange();
-assert.equal(ui.fastCheck.hidden,false);
-assert.equal(ws,beforeFast);
-let card;
-canvas.getContext = () => ({ fillRect(...args){card=[this.fillStyle,...args];} });
-await Promise.all([ui.fastCheck.onclick(),ui.fastCheck.onclick()]);
-assert.notEqual(ws,beforeFast);
-assert.equal(ws.url.search,"?provider=openai&gpu=0&continuous=1&check=astra-fast-once");
-assert.deepEqual(card,["#003bea",56,56,208,208]);
-const once = ws;
-ws.emit("ready",{gpu:false,rate:16000});
-for (let i=0;i<170;i++) packet();
-assert.equal(ws.sent.filter(t=>t==="pcm").length,170);
-ws.onclose();
-await select(fastSample);
-assert.equal(ui.fastCheck.disabled,true);
-await ui.fastCheck.onclick();
-assert.equal(ws,once);
-assert.equal(WebSocket.opened,previousOpens+1);
 assert.equal(captures,0);

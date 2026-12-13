@@ -28,12 +28,11 @@ function linksFor(output) {
 
 export class AstraError extends Error {}
 
-export async function understand({ key, instructions, history, audio, frames, mode, signal, fastCheck = false }) {
+export async function understand({ key, instructions, history, audio, frames, mode, signal }) {
   // Reuse the stable prompt and recent transcript boundaries. Each raw media clip is used once.
   const breakpoint = { mode: "explicit" };
   const request = {
     model: "gpt-6.3-astra", store: false, reasoning: { effort: "low" },
-    ...(fastCheck && { service_tier: "fast" }),
     prompt_cache_options: { mode: "explicit", ttl: "30m" },
     tools: [{ type: "web_search" }, teach], tool_choice: "required", parallel_tool_calls: false,
     include: ["web_search_call.action.sources"],
@@ -71,11 +70,7 @@ export async function understand({ key, instructions, history, audio, frames, mo
       cacheWriteTokens: usage?.input_tokens_details?.cache_write_tokens,
       outputTokens: usage?.output_tokens, reasoningTokens: usage?.output_tokens_details?.reasoning_tokens,
     };
-    const tier = stage === "completed" ? body.service_tier : null;
-    const ms = fastCheck && res?.headers.get("openai-processing-ms");
-    if (ms && /^\d{1,8}(?:\.\d{1,6})?$/.test(ms)) counts.processingMs = Math.round(Number(ms));
     console.log({ event: "astra.http", stage, status: res?.status || 0, durationMs: Date.now() - started,
-      ...(fastCheck && { requestedTier: "fast", serviceTier: ["fast", "priority", "default"].includes(tier) ? tier : "unknown" }),
       ...Object.fromEntries(Object.entries(counts).filter(([, n]) => Number.isSafeInteger(n) && n >= 0)),
       ...(code && { code }), ...(param && { param }) });
   }

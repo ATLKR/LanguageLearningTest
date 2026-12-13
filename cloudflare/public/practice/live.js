@@ -23,8 +23,6 @@ if (window.WebGLRenderingContext) {
   window.addEventListener('pagehide', event => { if (!event.persisted) fallback() })
 }
 
-const fastBytes = 44 + 85649 * 2
-let fastFile, fastUsed = false
 function update() {
   const model = choice()
   const wantsGPU = $('gpu').checked
@@ -40,8 +38,6 @@ function update() {
   $('begin').disabled = !!parked?.unavailable || !model || model.disabled ||
     (wantsGPU && (!gpuReady || $('gpu').disabled || !$('balance').checked))
   $('check').disabled = $('begin').disabled || !$('sample').files?.[0]
-  $('fastCheck').hidden = $('fastCheck').disabled = fastUsed || $('check').disabled || model?.value !== 'openai' ||
-    wantsGPU || $('makeClip').checked || !fastFile || fastFile !== $('sample').files[0]
   $('check').textContent = (model?.value === 'openai' ? 'Astra + GPT-Live' : 'Gemini 4 Live') +
     (wantsGPU ? ' + GPU' : '') + ' 점검 시작 (유료)'
   $('begin').textContent = wantsGPU ? 'GPU 켜고 수업 시작' : '수업 시작'
@@ -109,18 +105,9 @@ async function loadOptions() {
   }
 }
 $('setup').onchange = update
-$('makeClip').onchange = update
-$('sample').onchange = async () => {
-  fastFile = null
+$('sample').onchange = () => {
   clearCheckResult()
   update()
-  const file = $('sample').files?.[0]
-  if (fastUsed || file?.size !== fastBytes || $('diagnostics').hidden) return
-  try { await checkPCM(file, true) } catch { return }
-  if (!document.hidden && !active && file === $('sample').files?.[0]) {
-    fastFile = file
-    update()
-  }
 }
 loadOptions()
 
@@ -225,7 +212,7 @@ function stop(message, replaced = false) {
         const when = ms === 0 ? '동시' : Math.abs(ms) + 'ms ' + (ms < 0 ? '전' : '후')
         return name + ' (첫 답변 음성 수신 ' + when + ')'
       })
-      lines.push((q.fast ? 'Fast Astra + GPT-Live' : s.provider === 'openai' ? 'Astra + GPT-Live' : 'Gemini 4 Live') + ' · 보낸 도형 ' + q.shape,
+      lines.push((s.provider === 'openai' ? 'Astra + GPT-Live' : 'Gemini 4 Live') + ' · 보낸 도형 ' + q.shape,
         '답변 자막 · ' + ($('tutor').textContent || '없음'), '동작 신호 · ' + ([...q.gestures].join(', ') || '없음'),
         '표정 신호 · ' + (expressions.join(', ') || '없음'),
         '재생 완료 분량 ' + q.played.toFixed(2) + '초')
@@ -311,8 +298,6 @@ function resume() {
 
 function leave() {
   detach()
-  fastFile = null
-  $('fastCheck').hidden = $('fastCheck').disabled = true
   $('sample').value = ''
   clearCheckResult()
   $('check').disabled = true
@@ -1050,7 +1035,7 @@ $('begin').onclick = async () => {
 }
 
 // Validate locally before opening a paid connection. Only the PCM data chunk is sent.
-async function checkPCM(file, fast) {
+async function prepareCheck(q, file) {
   if (!file.size || file.size > 324096) throw Error()
   const bytes = new Uint8Array(await file.arrayBuffer())
   const wav = new DataView(bytes.buffer)
@@ -1065,23 +1050,16 @@ async function checkPCM(file, fast) {
   }
   const n = wav.getUint32(i + 4,true)
   if (!n || n % 2 || n > 320000 || i + 8 + n > bytes.length) throw Error()
-  if (fast && (bytes.length !== fastBytes || i !== 36 || n !== fastBytes - 44 || wav.getUint32(28,true) !== 32000 ||
-      wav.getUint16(32,true) !== 2 || !new Int16Array(bytes.buffer,44).some(v => Math.abs(v) > 720))) throw Error()
-  return bytes.subarray(i + 8, i + 8 + n)
-}
-
-async function prepareCheck(q, file) {
-  const pcm = await checkPCM(file, q.fast)
   // Feed 40 ms packets with a silent tail longer than Calm's 35-packet pause.
-  q.pcm = new Uint8Array((Math.ceil(pcm.length / 1280) + 36) * 1280)
-  q.pcm.set(pcm)
+  q.pcm = new Uint8Array((Math.ceil(n / 1280) + 36) * 1280)
+  q.pcm.set(bytes.subarray(i + 8, i + 8 + n))
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = 320
   const pen = canvas.getContext('2d')
   pen.fillStyle = '#fff'
   pen.fillRect(0, 0, 320, 320)
-  const [color, fill] = [['빨간색','#e00000'],['파란색','#003bea'],['초록색','#00a02c']][q.fast ? 1 : Math.floor(Math.random()*3)]
-  const round = !q.fast && Math.random() < .5
+  const [color, fill] = [['빨간색','#e00000'],['파란색','#003bea'],['초록색','#00a02c']][Math.floor(Math.random()*3)]
+  const round = Math.random() < .5
   pen.fillStyle = fill
   if (round) {
     pen.arc(160, 160, 104, 0, 2*Math.PI)
@@ -1236,20 +1214,14 @@ function runCheck(s) {
   }, 40)
 }
 
-$('check').onclick = () => startCheck(false)
-$('fastCheck').onclick = () => startCheck(true)
-function startCheck(fast) {
+$('check').onclick = () => {
   const file = $('sample').files?.[0]
   if (!file || active || parked || document.hidden || $('diagnostics').hidden || !$('diagnostics').open) return
   update()
-  if ($(fast ? 'fastCheck' : 'check').disabled) return
-  if (fast) fastUsed = true
-  return start(null, file, fast)
+  if (!$('check').disabled) return start(null, file)
 }
 
-async function start(saved, file, fast = false) {
-  fastFile = null
-  $('fastCheck').hidden = $('fastCheck').disabled = true
+async function start(saved, file) {
   $('diagnostics').open = false
   $('sample').value = ''
   const makeClip = !!file && $('makeClip').checked
@@ -1262,7 +1234,7 @@ async function start(saved, file, fast = false) {
   const s = active = {
     provider:saved?.provider || choice().value, room, noiseWindow:[],
     attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started,
-    gpu, check:file ? {gpu, fast, makeClip, gestures:new Set(), expressions:new Map(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
+    gpu, check:file ? {gpu, makeClip, gestures:new Set(), expressions:new Map(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
     muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
     timedFrames:0, lateFrames:0, level:0,
     next:0, input:0, output:0, noise:.003, overlap:[], quietUntil:0, silent:!!file || (saved?.silent ?? $('startMuted').checked)
@@ -1308,7 +1280,6 @@ async function start(saved, file, fast = false) {
     url.searchParams.set('provider', s.provider)
     url.searchParams.set('gpu', s.gpu ? '1' : '0')
     url.searchParams.set('continuous', '1')
-    if (fast) url.searchParams.set('check', 'astra-fast-once')
     if (room) url.searchParams.set('room', room)
     if (saved) url.searchParams.set('resume', '1')
     status(saved ? '기존 수업에 다시 연결하고 있어요.' : s.gpu ? '얼굴이 준비되면 대화를 시작해요.' : '음성 모델 연결 중')

@@ -71,48 +71,6 @@ test("diagnostics expose 24 recent lifecycle events without opening a lesson or 
   assert.deepEqual(requests, []);
 });
 
-test("the one-off check commits before opening voice and stays spent across races and restarts", async t => {
-  const { lesson } = scenario(t, undefined, []);
-  const url = "https://example.test/api/live?provider=openai&gpu=0&continuous=1&check=astra-fast-once";
-  const request = () => new Request(url, { headers: { "x-lesson-sub": "owner", Upgrade: "websocket" } });
-  const saved = new Map(), pending = Promise.withResolvers(), tasks = [];
-  lesson.ctx.waitUntil = task => tasks.push(task);
-  lesson.storage.kv = { get:k => saved.get(k), put:(k,v) => saved.set(k,v) };
-  lesson.storage.sync = () => pending.promise;
-  const socket = Object.assign(new EventTarget(), {
-    readyState:1, accept() {}, close() { this.readyState = 3; }, send() {},
-  });
-  globalThis.WebSocketPair = class { constructor() { return [{}, socket]; } };
-  t.after(() => { delete globalThis.WebSocketPair; });
-  t.mock.method(globalThis, "Response", function (_, init) { return init; });
-  assert.equal((await lesson.fetch(new Request(url))).status, 403);
-  assert.equal(saved.size, 0);
-  const first = lesson.fetch(request());
-  assert.equal((await lesson.fetch(request())).status, 409);
-  assert.equal(lesson.env.emit, undefined);
-  pending.resolve();
-  assert.equal((await first).status, 101);
-  await Promise.all(tasks);
-  assert.equal(typeof lesson.env.emit, "function");
-  socket.dispatchEvent(new Event("close"));
-  await Promise.all(tasks);
-  assert.equal((await lesson.fetch(request())).status, 410);
-  assert.equal((await new Lesson(lesson.ctx, {}).fetch(request())).status, 410);
-  for (const failure of ["get", "put", "sync"]) {
-    const broken = () => { throw Error("private"); };
-    const storage = { kv:{get:() => undefined, put() {}}, sync:async () => {} };
-    (failure === "sync" ? storage : storage.kv)[failure] = broken;
-    const other = new Lesson({ storage }, {});
-    assert.equal((await other.fetch(request())).status, 503);
-    assert.equal(other.busy, false);
-    assert.equal(other.env.emit, undefined);
-  }
-  saved.clear();
-  Date.now.mock.mockImplementation(() => Date.parse("2030-01-01"));
-  assert.equal((await lesson.fetch(request())).status, 410);
-  assert.equal(saved.size, 0);
-});
-
 for (const mode of ["stop during creation", "stop during setup", "setup failure", "render failure", "success", "renew", "denied"]) {
   test("GPU mode waits for Colab before starting voice: " + mode, async t => {
     const spec = { accelerator: "T4", variant: "VARIANT_GPU", shape: "SHAPE_STANDARD" };

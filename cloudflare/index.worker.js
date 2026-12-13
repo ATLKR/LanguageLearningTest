@@ -1,7 +1,7 @@
 import { handleAuth, readSession } from "./src/auth.js";
 import { googleLink, readLink } from "./src/link.js";
 import { cacheRequest } from "./src/cache.js";
-import { Lesson, ROOM, isFastCheck } from "./src/lesson.js";
+import { Lesson, ROOM } from "./src/lesson.js";
 export { Lesson };
 
 const json = (data, status = 200) => Response.json(data, {
@@ -94,8 +94,7 @@ export default {
     if (!["gemini", "openai"].includes(provider) || !["0", "1"].includes(gpu) ||
         (resume && params.get("resume") !== "1") ||
         ((resume || room !== null) && (!validRoom || gpu !== "1" || params.get("continuous") !== "1")) ||
-        (params.has("check") && !isFastCheck(params)) ||
-        [...params.keys()].some(k => !["provider", "gpu", "continuous", "room", "resume", "check"].includes(k) || params.getAll(k).length !== 1)) {
+        [...params.keys()].some(k => !["provider", "gpu", "continuous", "room", "resume"].includes(k) || params.getAll(k).length !== 1)) {
       return json({ error: "invalid_options" }, 400);
     }
     // Resume can only bind to an existing owner session. Only a new allocation needs the grant.
