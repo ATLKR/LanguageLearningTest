@@ -43,6 +43,7 @@ async function loadOptions() {
     }
     $('missing').textContent = missing.length ? missing.join(' · ') + ' API 키 미설정' : ''
     $('link').hidden = !options.colab || options.linked
+    $('googleNotice').hidden = $('link').hidden
     $('gpu').disabled = !options.colab || !options.linked
     $('gpuNote').textContent = !options.colab ? 'Colab 연결 설정이 필요해요. 음성 모드에서는 GPU를 사용하지 않아요.'
       : !options.linked ? '얼굴을 보려면 먼저 Colab 계정을 연결하세요.'
@@ -74,6 +75,7 @@ function stop(message) {
   $('user').textContent = $('tutor').textContent = ''
   $('practice').hidden = true
   $('setup').hidden = false
+  $('privacy').hidden = false
   $('balance').checked = false
   update()
   clock(480)
@@ -283,6 +285,7 @@ $('begin').onclick = async () => {
   if (active || !choice() || $('begin').disabled) return
   const s = active = {video:[], chunks:[], next:0}
   $('setup').hidden = true
+  $('privacy').hidden = true
   $('practice').hidden = false
   state(s, 'opening', '마이크 권한 확인 중')
   try {

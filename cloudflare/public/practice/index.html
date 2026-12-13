@@ -46,6 +46,7 @@
       <small>Colab GPU</small>
     </div>
     <p id="gpuNote" class="note"></p>
+    <p id="googleNotice" class="note" hidden>Google 연결 시 이메일로 계정을 확인하고 개인용 Colab 구독과 GPU 이용 자격을 조회해요. 얼굴 모드를 시작해야 GPU를 할당해요.</p>
     <a id="link" href="/colab/login" hidden>Google 계정 연결하기 ↗</a>
     <div id="credits" hidden>
       <p><a href="https://colab.research.google.com/signup" target="_blank" rel="noopener noreferrer">Colab 잔액 확인 ↗</a></p>
@@ -56,6 +57,12 @@
     <a href="/auth/logout">로그아웃</a>
     </div>
   </section>
+  <details id="privacy" class="note">
+    <summary>개인정보 처리방침</summary>
+    <p>Camille은 개인용 회화 연습 서비스입니다. Cloudflare Worker가 로그인 계정과 이용 권한을 확인해요. 브라우저는 서명된 로그인 쿠키를 최대 30일, Google 이메일과 Colab 접근 토큰을 암호화한 쿠키를 최대 1시간 보관해요. 로그아웃하면 두 쿠키를 지워요.</p>
+    <p>선택한 음성 서비스(Google 또는 OpenAI)에 발화 음성을 보냅니다. 얼굴 모드에서는 개인용 Colab에 GPU를 할당하고 모델의 응답 음성으로 입 모양을 만들어요. 대화 음성과 자막을 별도 기록으로 저장하지 않아요. 각 제공업체의 데이터 처리 정책은 별도로 적용됩니다.</p>
+    <p>GPU 반납을 위해 Worker에 암호화한 임시 접근 토큰과 런타임 식별자를 보관해요. 반납을 확인하면 삭제해요. 확인이 안 되면 만료된 기록이 남을 수 있고 추가 할당을 중지해요. <a href="https://myaccount.google.com/connections" rel="noreferrer">Google 연결 관리</a>에서 접근을 취소할 수 있어요.</p>
+  </details>
   <section id="practice" hidden>
     <div id="screen">
       <img id="face" alt="프랑스어 대화 상대" hidden>
