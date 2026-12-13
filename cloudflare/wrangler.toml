@@ -50,7 +50,7 @@ SELF_URL = "https://learning.allenlabs.org"
 
 # allenlabs SSO (Better Auth) — memory-server-worker 와 같은 이슈어
 AUTH_ISSUER = "https://auth-api.allen.company"
-AUTH_SCOPES = "openid profile email offline_access memory:read"
+AUTH_SCOPES = "openid profile email offline_access"
 
 WAKE_COOLDOWN = "300"
 COLAB_GPU = "T4"

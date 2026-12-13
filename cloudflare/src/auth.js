@@ -16,7 +16,7 @@
  *   SSO_CLIENT_ID   auth 서비스에 등록한 클라이언트 ID
  *   PUBLIC_ORIGIN   https://learning.allenlabs.org
  *   SESSION_SECRET  쿠키 서명 키 (32바이트 이상)
- *   AUTH_SCOPES     기본 "openid profile email"
+ *   AUTH_SCOPES     기본 "openid profile email offline_access"
  */
 
 import { createRemoteJWKSet, jwtVerify } from "jose";
@@ -60,7 +60,7 @@ export function readAuth(env, requestUrl) {
     authorizationEndpoint: `${issuer}/oauth/authorize`,
     tokenEndpoint: `${issuer}/oauth/token`,
     jwksUri: `${issuer}/.well-known/jwks.json`,
-    scopes: env.AUTH_SCOPES || "openid profile email offline_access memory:read",
+    scopes: env.AUTH_SCOPES || "openid profile email offline_access",
     configured: Boolean(issuer && env.SSO_CLIENT_ID && env.SESSION_SECRET),
   };
 }
