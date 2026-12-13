@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#faf7f0">
   <title>Camille · 프랑스어 회화</title>
+  <link rel="preload" as="image" href="./camille.webp">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./live.js"></script>
 </head>
@@ -11,83 +13,108 @@
 <main>
   <header>
     <h1 lang="fr">
-      <svg viewBox="0 0 44 44" width="42" height="42" aria-hidden="true" fill="none">
-        <path d="M40 20C40 8 29 3 20 4S3 13 4 23c1 5 4 9 8 12l-1 6 9-4c9 1 18-5 20-17Z" stroke="currentColor" stroke-width="2"/>
-        <path d="M31 14c-11-4-17 5-17 11s10 6 15 0" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/>
-        <circle cx="29" cy="14" r="3.5" fill="#b56543"/>
+      <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true" fill="none">
+        <path d="M36 18C36 9 29 3 20 3S4 9 4 18c0 5 2 9 6 12l-1 7 8-4c10 2 19-5 19-15Z" stroke="currentColor" stroke-width="2"/>
+        <path d="M12 17v3m5-8v13m5-10v7m5-5v3" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"/>
+        <circle cx="33" cy="7" r="4.6" fill="#b55939" stroke="#faf7f0" stroke-width="1.5"/>
       </svg>
       Camille
     </h1>
-    <div class="clock"><time id="clock">08:00</time><progress id="progress" aria-label="연습 남은 시간" max="480" value="480"></progress></div>
+    <span class="language">프랑스어 회화</span>
+    <time id="clock" title="대화 경과 시간">00:00</time>
   </header>
-  <section id="setup">
-    <p class="kicker" lang="fr">Conversation française</p>
-    <h2 lang="fr">On se parle<em> ?</em></h2>
-    <p class="intro">프랑스어로 한 문장씩, 8분 동안 대화해요.</p>
-    <div id="access" hidden>
-      <p id="notice"></p>
-      <a id="login" href="/auth/login" hidden>로그인하기 ↗</a>
-      <details id="identity" hidden>
-        <summary>내 계정의 OWNER_SUB 확인</summary>
-        <code id="subject"></code>
-      </details>
-    </div>
-    <div id="settings" hidden>
-    <fieldset>
-      <legend>대화 모델</legend>
-      <div class="options">
-        <label><input type="radio" name="model" value="gemini" disabled>Gemini Live</label>
-        <label><input type="radio" name="model" value="openai" disabled>GPT-Live</label>
-      </div>
-    </fieldset>
-    <p id="missing" class="note"></p>
-    <div class="mode">
-      <label><input id="gpu" type="checkbox" disabled>얼굴과 함께 대화</label>
-      <small>Colab GPU</small>
-    </div>
-    <p id="gpuNote" class="note"></p>
-    <p id="googleNotice" class="note" hidden>Google 연결 시 이메일로 계정을 확인하고 개인용 Colab 구독과 GPU 이용 자격을 조회해요. 얼굴 모드를 시작해야 GPU를 할당해요.</p>
-    <a id="link" href="/colab/login" hidden>Google 계정 연결하기 ↗</a>
-    <div id="credits" hidden>
-      <p><a href="https://colab.research.google.com/signup" target="_blank" rel="noopener noreferrer">Colab 잔액 확인 ↗</a></p>
-      <label><input type="checkbox" id="balance">사용 가능한 컴퓨팅 단위가 남아 있어요.</label>
-    </div>
-    <button class="main" id="begin" disabled>음성으로 시작</button>
-    <p class="note">‘말하기’를 한 번 누르면 ‘전송’을 누르거나 상대가 답할 때까지 최대 1분간 선택한 모델로 음성을 보내요. 연결 중에는 API 이용료가 발생할 수 있어요. 화면을 벗어나면 연습이 끝나요.</p>
-    <a href="/auth/logout">로그아웃</a>
-    </div>
-  </section>
-  <details id="privacy" class="note">
-    <summary>개인정보 처리방침</summary>
-    <p>Camille은 개인용 회화 연습 서비스입니다. Cloudflare Worker가 로그인 계정과 이용 권한을 확인해요. 브라우저는 서명된 로그인 쿠키를 최대 30일, Google 이메일과 Colab 접근 토큰을 암호화한 쿠키를 최대 1시간 보관해요. 로그아웃하면 두 쿠키를 지워요.</p>
-    <p>선택한 음성 서비스(Google 또는 OpenAI)에 발화 음성을 보냅니다. 얼굴 모드에서는 개인용 Colab에 GPU를 할당하고 모델의 응답 음성으로 입 모양을 만들어요. 대화 음성과 자막을 별도 기록으로 저장하지 않아요. 각 제공업체의 데이터 처리 정책은 별도로 적용됩니다.</p>
-    <p>GPU 반납을 위해 Worker에 암호화한 임시 접근 토큰과 런타임 식별자를 보관해요. 반납을 확인하면 삭제해요. 확인이 안 되면 만료된 기록이 남을 수 있고 추가 할당을 중지해요. <a href="https://myaccount.google.com/connections" rel="noreferrer">Google 연결 관리</a>에서 접근을 취소할 수 있어요.</p>
-  </details>
-  <section id="practice" hidden>
+
+  <div class="studio">
     <div id="screen">
-      <img id="face" alt="프랑스어 대화 상대" hidden>
-      <div id="sound" lang="fr">
-        <svg viewBox="0 0 198 80" width="198" height="80" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
-          <path d="M3 38v4m12-8v12m12-16v20m12-29v38m12-46v54m12-39v24m12-29v34m12-49v64m12-59v54m12-29v4m12-12v20m12-36v52m12-44v36m12-28v20m12-15v10m12-8v6m12-5v4"/>
+      <canvas id="camille3d" role="img" aria-label="프랑스어 AI 튜터 카미유의 3D 아바타"></canvas>
+      <span class="byline"><span lang="fr">Camille</span> AI 튜터</span>
+      <button id="cut" hidden>
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="currentColor">
+          <rect x="4" y="3" width="4" height="14" rx="1.5"/><rect x="12" y="3" width="4" height="14" rx="1.5"/>
         </svg>
-        <span id="soundLabel">À vous.</span>
-      </div>
+        말 끊기
+      </button>
     </div>
-    <div id="captions" lang="fr" tabindex="0">
-      <p id="user"></p>
-      <p id="tutor"></p>
+
+    <div class="panel">
+      <p id="status" role="status" aria-live="polite">연결 설정 확인 중</p>
+      <section id="setup" aria-labelledby="greeting">
+        <h2 id="greeting" lang="fr">On se <em>parle ?</em></h2>
+        <p class="intro">편하게 프랑스어로 말을 걸어 보세요. 중간에 끼어들어도 돼요.</p>
+        <div id="access" hidden>
+          <p id="notice"></p>
+          <a id="login" class="primary" href="/auth/login" hidden>로그인하기 ↗</a>
+          <details id="identity" hidden>
+            <summary>내 계정의 OWNER_SUB 확인</summary>
+            <code id="subject"></code>
+          </details>
+        </div>
+        <div id="settings" hidden>
+          <fieldset>
+            <legend>대화 모델</legend>
+            <div class="options">
+              <label><input type="radio" name="model" value="gemini" disabled>Gemini Live</label>
+              <label><input type="radio" name="model" value="openai" disabled>GPT-Live</label>
+            </div>
+          </fieldset>
+          <p id="missing" class="note"></p>
+          <div class="mode">
+            <label class="toggle">
+              <span>정밀 립싱크 <small>Colab GPU</small></span>
+              <input id="gpu" type="checkbox" role="switch" aria-describedby="gpuNote" disabled>
+            </label>
+            <p id="gpuNote" class="note"></p>
+            <p id="googleNotice" class="note" hidden>Google 이메일과 Colab 구독·GPU 이용 자격을 확인해요. 정밀 립싱크로 대화를 시작할 때만 GPU를 할당해요. 오프라인 액세스를 허용하면 대화 중에만 연결을 자동 갱신해요.</p>
+            <a id="link" href="/colab/login" hidden>Google 계정 연결하기 ↗</a>
+            <div id="credits" hidden>
+              <div class="credit-links">
+                <a href="https://colab.research.google.com/signup" target="_blank" rel="noopener noreferrer">Colab 잔액 확인 ↗</a>
+                <a id="renew" href="/colab/login" hidden>Google 연결 갱신 ↗</a>
+              </div>
+              <label><input type="checkbox" id="balance">사용 가능한 컴퓨팅 단위가 남아 있어요.</label>
+            </div>
+          </div>
+          <label class="toggle" id="quiet">마이크 끄고 시작<input id="startMuted" type="checkbox" role="switch"></label>
+          <p class="note" id="micNotice">마이크가 켜져 있으면 주변 소리도 선택한 모델로 계속 전송돼요.</p>
+          <button class="primary" id="begin" aria-describedby="micNotice cost" disabled>대화 시작</button>
+          <p class="note" id="cost">연결 중 API 이용료가 발생할 수 있어요. 화면을 벗어나면 대화가 끝나요.</p>
+        </div>
+      </section>
+
+      <section id="practice" aria-label="음성 대화" hidden>
+        <p id="avatarStatus" class="note" hidden></p>
+        <div id="captions" lang="fr" role="region" aria-label="Sous-titres" tabindex="0">
+          <p id="user"></p>
+          <p id="tutor"></p>
+        </div>
+        <span id="speedHint" hidden>재생 속도 변경</span>
+        <div class="controls">
+          <button id="subs" aria-pressed="true" aria-controls="captions">자막 켜짐</button>
+          <button id="speed" title="재생 속도 변경" aria-describedby="speedHint">1.0×</button>
+          <button id="repeat" disabled>다시 듣기</button>
+        </div>
+        <div class="actions">
+          <button id="talk" class="primary" disabled>음소거</button>
+          <button id="finish">종료</button>
+        </div>
+      </section>
     </div>
-    <div class="controls">
-      <button id="subs" aria-pressed="true">자막 켜짐</button>
-      <button id="speed" aria-label="재생 속도">1.0×</button>
-      <button id="repeat" disabled>다시 듣기</button>
-    </div>
-    <div class="actions">
-      <button id="talk" class="main" disabled>말하기</button>
-      <button id="finish">종료</button>
-    </div>
-  </section>
-  <p id="status" role="status" aria-live="polite">연결 설정 확인 중</p>
+  </div>
+  <footer>
+    <details id="privacy" class="note">
+      <summary>개인정보 처리방침</summary>
+      <p>Camille은 개인용 회화 연습 서비스입니다. Cloudflare Worker가 계정과 이용 권한을 확인하고, 브라우저는 서명된 로그인 쿠키를 최대 30일 보관해요.</p>
+      <p>정밀 립싱크는 일반 로그인과 별도로 Google 계정·이메일 확인과 Colab 런타임 관리 권한을 요청해요. 브라우저는 이메일과 접근 토큰, 발급된 갱신 토큰을 암호화된 쿠키에 최대 1시간 보관해요. 로그아웃하면 로그인 쿠키와 Google 연결 쿠키를 지워요.</p>
+      <p>오프라인 액세스에 동의하면 정밀 립싱크 대화 중에만 갱신 토큰을 사용해 연결을 유지해요. 대화 전에는 정밀 립싱크를 선택하고 ‘Google 연결 갱신’을 눌러 직접 갱신할 수 있어요.</p>
+      <p>마이크를 켜고 연결한 동안 주변 소리를 포함한 음성을 선택한 서비스(Google 또는 OpenAI)에 계속 보냅니다. 기본 3D 아바타는 기기에서 움직여요. 정밀 립싱크 모드에서는 개인용 Colab에 GPU를 할당하고 모델의 응답 음성으로 입 모양을 만들어요. 대화 음성과 자막을 별도 기록으로 저장하지 않아요. 각 제공업체의 데이터 처리 정책은 별도로 적용됩니다.</p>
+      <p>Worker는 GPU 반납에 필요한 임시 접근 토큰과 런타임 식별자를 암호화해 보관하고, 반납을 확인하면 삭제해요. 확인이 안 되면 만료된 기록이 남을 수 있고 추가 할당을 중지해요. <a href="https://myaccount.google.com/connections" rel="noreferrer">Google 연결 관리</a>에서 접근을 취소할 수 있어요.</p>
+    </details>
+    <details class="note" id="art">
+      <summary>Camille 소개 및 라이선스</summary>
+      <p>Camille은 AI로 만든 가상의 프랑스어 튜터입니다. 얼굴의 입체 구조는 MediaPipe로 만들었어요. 정밀 립싱크에는 <a href="https://huggingface.co/Lumonopolis/lipsync-2d" rel="noreferrer">Lumonopolis/lipsync-2d</a>의 가중치를 PyTorch용으로 변환해 사용합니다. <a href="https://www.apache.org/licenses/LICENSE-2.0" rel="noreferrer">Apache 2.0</a> ·  <a href="./three-license.txt">Three.js 라이선스</a></p>
+    </details>
+    <a class="logout" href="/auth/logout">로그아웃</a>
+  </footer>
   <noscript>대화를 시작하려면 JavaScript를 허용해 주세요.</noscript>
 </main>
 </body>

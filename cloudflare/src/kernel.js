@@ -1,118 +1,89 @@
 import { upgrade } from "./socket.js";
+import portrait from "./camille.json" with { type: "json" };
+import { inference } from "./lipsync.js";
+import { features } from "./features.js";
 
-// Only these fixed cells run on an app-owned runtime. Audio travels in metadata.
+// Same fitted lower face as the phone. Only send differences, not full JPEGs.
+const lips = [];
+const { vertices } = portrait;
+for (let i = 0; i < 468 * 7; i += 7) {
+  if (vertices[i + 1] >= 700) lips.push(vertices.slice(i, i + 7));
+}
+
 const setup = String.raw`
-import hashlib, json, subprocess, sys, tempfile, venv
-from pathlib import Path
+import base64, hashlib, io, requests
+from concurrent.futures import ThreadPoolExecutor
 from IPython.display import display
 
 def phase(name):
     display({"application/json": {"phase": name}}, raw=True)
 
-root = Path(tempfile.mkdtemp(prefix="tutor-", dir="/content"))
-def checkout(repo, commit, dest):
-    def git(*args):
-        return subprocess.check_output(["git", "-C", str(dest), *args], timeout=90, text=True)
-    dest.mkdir(exist_ok=True)
-    git("init", "-q")
-    git("fetch", "--depth=1", "https://github.com/" + repo + ".git", commit)
-    if git("rev-parse", "FETCH_HEAD").strip() != commit:
-        raise ValueError("Unexpected source revision")
-    git("checkout", "-q", "--detach", commit)
+def fetch_model(grant):
+    with requests.get(grant["url"], headers={"Authorization": "Bearer " + grant["token"]},
+                      timeout=(6, 25), allow_redirects=False) as response:
+        if response.status_code != 200 or hashlib.sha256(response.content).hexdigest() != grant["digest"]:
+            raise ValueError("Model verification failed")
+        return response.content
 
-phase("app")
-checkout("ATLKR/LanguageLearningTest", "7adf6534a93db573776d4b6382c270c54802b88f", root)
-phase("avatar")
-checkout("HumanAIGC/lite-avatar", "5b7ec850945e03d56fb290b05fb68440c359fa86", root / "lite-avatar")
-
-# Reuse Colab's pip and CUDA build without requiring the optional ensurepip module.
-phase("venv")
-venv.create(root / ".env-gpu", with_pip=False, symlinks=True, system_site_packages=True)
-python = str(root / ".env-gpu/bin/python")
-deps = (root / "requirements-colab.txt").read_text().split("fastapi==")[0]
-packages = [line.strip() for line in deps.splitlines() if line.strip() and not line.startswith("#")]
-phase("pip")
-subprocess.run([sys.executable, "-m", "pip", "--python", python, "install", "-q", *packages, "onnxruntime==1.20.1", "oss2==2.19.1",
-                "torch-complex==0.4.4", "humanfriendly", "h5py"], check=True, timeout=240)
-`;
-
-const load = String.raw`
-phase("patch")
-sys.path.insert(0, str(root))
-from colab.run_colab import WEIGHTS, ensure_repo, ensure_weights
-ensure_repo()
-phase("weights")
-ensure_weights(None)
-# ModelScope HumanAIGC-Engineering/LiteAvatarGallery, lite_avatar_weights manifest.
-expected = {
-    "model.pb": "5bba782a5e9196166233b9ab12ba04cadff9ef9212b4ff6153ed9290ff679025",
-    "model_1.onnx": "312f0213a23a1c17ecb66f9edf8413b8ef193c0d4d2f5f9dd6714a178492c34c",
-}
-phase("digest")
-for name, path in WEIGHTS:
-    with path.open("rb") as model:
-        if hashlib.file_digest(model, "sha256").hexdigest() != expected[name]:
-            raise ValueError("Model integrity check failed")
-
+meta = get_ipython().kernel.get_parent("shell")["metadata"]
+phase("cache")
+with ThreadPoolExecutor(max_workers=1) as pool:
+    download = pool.submit(fetch_model, meta["cache"])
+    import numpy as np, torch
+    import torch.nn.functional as F
+    if not torch.cuda.is_available():
+        raise RuntimeError("No CUDA")
+    device = "cuda"
+    face = torch.tensor(meta["lips"], device=device, dtype=torch.float32)
+    with np.load(io.BytesIO(download.result()), allow_pickle=False) as arrays:
+        weights = {k:torch.as_tensor(v, device=device, dtype=torch.float32) for k,v in arrays.items()}
+del meta, download
 phase("cuda")
-worker = r'''
-import base64, json, sys
-output = sys.stdout
-sys.stdout = sys.stderr
-import cv2, numpy as np, torch
-from scipy.signal import resample_poly
-from app.avatar import LiteAvatarEngine
+${features}
+${inference}
 
-if not torch.cuda.is_available():
-    raise RuntimeError("GPU unavailable")
+x, y = face[:, 0] - 555, face[:, 1] - 779
+lip = (1 - (x/141)**2 - (y/69)**2).clamp(min=0)
+rounding = torch.stack((-.42*x, .16*y, torch.full_like(x, 22)), 1) * lip[:, None]
+opening = face[:, 4:7] * face.new_tensor([1,-1,1])
+history = face.new_zeros(0)
 
-def jpeg(frame):
-    image = cv2.resize(engine.crop_frame(frame), (360, 480), interpolation=cv2.INTER_AREA)
-    cv2.putText(image, "AI", (12, 26), cv2.FONT_HERSHEY_SIMPLEX, .55, (255,255,255), 2)
-    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
-    if not ok:
-        raise RuntimeError("JPEG failed")
-    return base64.b64encode(encoded).decode("ascii")
+@torch.inference_mode()
+def render(packet):
+    global history
+    rate = packet["rate"]
+    pcm = np.frombuffer(base64.b64decode(packet["pcm"], validate=True), dtype="<i2").astype(np.float32)
+    count = (len(pcm)*25 + rate-1)//rate
+    audio = torch.as_tensor(pcm, device=device)/32768
+    audio = F.pad(audio, (0,count*(rate//25)-len(audio)))
+    if rate != 16000:
+        audio = F.interpolate(audio.view(1,1,-1), size=count*640, mode="linear", align_corners=False).flatten()
+    # A short causal history avoids resetting the mouth at each packet boundary.
+    history = audio if packet["reset"] else torch.cat([history, audio])
+    curves = infer(features(F.pad(history, (0,640))))[-count*2-2:-2]
+    history = history[-32000:]
+    jaw, rounded, closed = curves.reshape(count,2,3).mean(1).unbind(-1)
+    level = audio.reshape(count,640).square().mean(1).sqrt()
+    gate = ((level-.002)*150).clamp(0,1)
+    jaw = ((jaw*1.28+.03)*(1-closed)*gate).clamp(0,1)
+    # CUDA vertex stage for the portrait's lips, cheeks and jaw. Half-pixel XYZ deltas.
+    delta = jaw[:,None,None]*opening + (gate*rounded*(1-closed))[:,None,None]*rounding
+    packed = torch.cat((jaw[:,None]*255, delta.flatten(1)*2+128), dim=1)
+    if not packed.is_cuda or not torch.isfinite(packed).all():
+        raise ValueError("Invalid GPU output")
+    return [base64.b64encode(row.tobytes()).decode("ascii") for row in packed.round().clamp(0,255).byte().cpu().numpy()]
 
-with torch.inference_mode():
-    engine = LiteAvatarEngine(fps=15, device="cuda")
-    engine.params_from_pcm(bytes(32000))
-    idle = jpeg(engine.idle_frame())
-    torch.cuda.synchronize()
-    if engine.device != "cuda" or torch.cuda.memory_allocated() == 0:
-        raise RuntimeError("CUDA model unavailable")
-    print(idle, file=output, flush=True)
-    index = 0
-    for line in sys.stdin:
-        packet = json.loads(line)
-        samples = np.frombuffer(base64.b64decode(packet["pcm"], validate=True), dtype="<i2")
-        rate = packet["rate"]
-        count = (len(samples) * 15 + rate - 1) // rate
-        audio = np.pad(samples.astype(np.float32) / 32768, (0, rate - len(samples)))
-        if rate == 24000:
-            audio = resample_poly(audio, 2, 3)
-        poses = engine.params_from_audio(audio)
-        frames = []
-        for pose in poses[:count]:
-            frames.append(jpeg(engine.frame(pose, 2 * index)))
-            index += 1
-        print(json.dumps(frames), file=output, flush=True)
-'''
-avatar = subprocess.Popen([python, "-u", "-c", worker], cwd=root, text=True,
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-idle = avatar.stdout.readline().strip()
-if not idle.startswith("/9j/"):
-    raise RuntimeError("GPU initialization failed")
-display({"application/json": {"idle": idle}}, raw=True)
+check = render({"rate":24000,"pcm":base64.b64encode(bytes(7680)), "reset":True})
+torch.cuda.synchronize()
+display({"application/json":{"verified": len(check)==4 and torch.cuda.memory_allocated()>0}}, raw=True)
 `;
 
 const draw = String.raw`
 packet = get_ipython().kernel.get_parent("shell")["metadata"]["avatar"]
-print(json.dumps(packet), file=avatar.stdin, flush=True)
-display({"application/json": {"frames": json.loads(avatar.stdout.readline())}}, raw=True)
+display({"application/json":{"frames":render(packet)}}, raw=True)
 `;
 
-export async function openRenderer(connectionInfo, status) {
+export async function openRenderer(connectionInfo, status, cache = null) {
   const url = new URL(connectionInfo.url);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
       typeof connectionInfo.token !== "string" || !connectionInfo.token) throw Error("Colab 연결 정보 오류");
@@ -131,11 +102,7 @@ export async function openRenderer(connectionInfo, status) {
   const ws = upgraded.webSocket;
   if (!ws || upgraded.status !== 101) throw Error("Colab 커널 연결 실패 (" + upgraded.status + ")");
   let pending, closed = false;
-  const phases = {
-    app: "튜터 코드 다운로드", avatar: "LiteAvatar 다운로드", venv: "Python 환경 구성",
-    pip: "패키지 설치", patch: "LiteAvatar 초기화", weights: "모델 다운로드",
-    digest: "모델 무결성 확인", cuda: "GPU 모델 로드",
-  };
+  const phases = { cache: "R2 입 모양 모델 확인", cuda: "GPU 얼굴 렌더링 검증" };
   function close(reason = "Colab 연결 종료") {
     if (closed) return;
     closed = true;
@@ -192,27 +159,25 @@ export async function openRenderer(connectionInfo, status) {
       } catch { close("Colab 전송 실패"); }
     });
   }
-  status("아바타 실행 환경 준비 중");
-  await execute(setup, {}, "Colab 아바타 설치", 360000);
-  status("AI 얼굴 모델을 검증하고 GPU에 불러오는 중");
-  const idle = (await execute(load, {}, "GPU 로드", 360000))?.idle;
-  if (typeof idle !== "string" || !idle.startsWith("/9j/") || idle.length > 500000) {
+  status("Camille 얼굴 준비 중");
+  const result = await execute(setup, { cache, lips }, "Colab 입 모양 모델 준비", 90000);
+  if (result?.verified !== true) {
     close();
     throw Error("Colab GPU 준비 응답 오류");
   }
   return {
-    idle,
     close,
-    async render(pcm, rate) {
-      if (![16000, 24000].includes(rate) || typeof pcm !== "string" || !pcm ||
-          pcm.length > 64000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(pcm)) throw Error("PCM 형식 오류");
+    async render(pcm, rate, reset) {
+      if (![16000,24000].includes(rate) || typeof pcm !== "string" || !pcm || pcm.length > 64000 ||
+          !/^[A-Za-z0-9+/]+={0,2}$/.test(pcm)) throw Error("PCM 형식 오류");
       const bytes = atob(pcm).length;
       if (bytes % 2 || bytes > rate * 2) throw Error("PCM 길이 오류");
-      const result = await execute(draw, { avatar: { pcm, rate } }, "입 모양 생성", 30000);
+      const result = await execute(draw, { avatar: { pcm, rate, reset } }, "입 모양 생성", 5000);
       const frames = result?.frames;
-      if (!Array.isArray(frames) || frames.length !== Math.ceil(bytes * 15 / (2 * rate)) ||
-          !frames.every(f => typeof f === "string" && f.startsWith("/9j/") && f.length < 500000)) {
-        throw Error("Colab 프레임 응답 오류");
+      if (!Array.isArray(frames) || frames.length !== Math.ceil(bytes*25/(2*rate)) ||
+          !frames.every(frame => typeof frame === "string" && frame.length < 2000 &&
+            atob(frame).length === 1 + lips.length*3)) {
+        throw Error("Colab 입 모양 응답 오류");
       }
       return frames;
     },

@@ -5,6 +5,13 @@ main = "index.worker.js"
 compatibility_date = "2026-12-01"
 keep_vars = true
 
+[build]
+command = "bun run build:scene"
+
+[[r2_buckets]]
+binding = "AVATAR_CACHE"
+bucket_name = "french-tutor-cache"
+
 [[durable_objects.bindings]]
 name = "LESSON"
 class_name = "Lesson"

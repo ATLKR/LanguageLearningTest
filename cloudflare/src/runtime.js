@@ -107,9 +107,10 @@ export async function launch(token, gpu = "T4", save, status, isClosed) {
     if (!i) await save({ name, op, gpu });
     if (result.done) break;
     if (isClosed()) throw new Error("세션이 종료됐습니다.");
-    if (i >= 37 || Date.now() + 4000 >= deadline) throw new Error("Colab 할당 확인 시간이 초과됐습니다.");
-    status(`Colab GPU 할당 대기 중 (${i + 1}/37)`);
-    await new Promise(resolve => setTimeout(resolve, 4000));
+    const delay = i < 3 ? 1500 : 4000;
+    if (i >= 39 || Date.now() + delay >= deadline) throw new Error("Colab 할당 확인 시간이 초과됐습니다.");
+    status(`Colab GPU 할당 대기 중 · ${Math.floor((Date.now() + 150000 - deadline)/1000)}초`);
+    await new Promise(resolve => setTimeout(resolve, delay));
     if (isClosed()) throw new Error("세션이 종료됐습니다.");
     result = await api(token, "/v1/" + op, { deadline });
   }

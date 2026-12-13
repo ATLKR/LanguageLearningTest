@@ -5,10 +5,6 @@ class Mic extends AudioWorkletProcessor {
     this.enabled = false
     this.chunk = new DataView(new ArrayBuffer(1280))
     this.port.onmessage = ({data}) => {
-      if (data === 'end') {
-        if (this.offset) this.port.postMessage(this.chunk.buffer.slice(0, this.offset))
-        this.port.postMessage('end')
-      }
       this.enabled = data === 'start'
       this.offset = this.sum = this.phase = 0
     }

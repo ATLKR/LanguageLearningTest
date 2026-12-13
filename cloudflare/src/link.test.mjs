@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { googleLink, readLink, seal, unseal } from "./link.js";
+import { googleLink, readLink, renewLink, seal, unseal } from "./link.js";
 
 const env = {
   PUBLIC_ORIGIN: "https://tutor.example.test",
@@ -20,14 +20,15 @@ const scope = "https://www.googleapis.com/auth/colaboratory";
 assert.equal(target.origin, "https://accounts.google.com");
 assert.equal(params.get("scope"), "openid email " + scope);
 assert.equal(params.get("login_hint"), env.GOOGLE_OWNER_EMAIL);
-assert.equal(params.get("access_type"), "online");
+assert.equal(params.get("access_type"), "offline");
+assert.equal(params.get("prompt"), "consent");
 assert.equal(params.get("code_challenge_method"), "S256");
 assert.equal(params.get("redirect_uri"), env.PUBLIC_ORIGIN + "/colab/callback");
 assert.equal(target.href.includes(env.GOOGLE_CLIENT_SECRET), false);
 
 const result = {
   scope: scope + " https://www.googleapis.com/auth/userinfo.email openid",
-  access_token: crypto.randomUUID(), token_type: "Bearer", expires_in: 7200,
+  access_token: crypto.randomUUID(), refresh_token: crypto.randomUUID(), token_type: "Bearer", expires_in: 7200,
 };
 const userinfo = { email: env.GOOGLE_OWNER_EMAIL, email_verified: true };
 let calls = 0;
@@ -39,6 +40,8 @@ globalThis.fetch = async (url, options) => {
     return Response.json(userinfo);
   }
   assert.equal(url, "https://oauth2.googleapis.com/token");
+  assert.equal(options.method, "POST");
+  assert.equal(options.body.get("grant_type"), "authorization_code");
   const verifier = options.body.get("code_verifier");
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
   assert.equal(Buffer.from(digest).toString("base64url"), params.get("code_challenge"));
@@ -62,11 +65,17 @@ const [removed, linked] = response.headers.getSetCookie();
 assert.match(removed, /Max-Age=0/);
 assert.match(linked, /^__Host-.*Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600$/);
 assert.equal(linked.includes(result.access_token), false);
+assert.equal(linked.includes(result.refresh_token), false);
 assert.equal(linked.includes(env.GOOGLE_OWNER_EMAIL), false);
 const cookie = linked.split(";")[0];
 const read = await readLink(request("/", cookie), env, owner);
 assert.equal(read.token, result.access_token);
+assert.equal(read.refresh, result.refresh_token);
 assert.ok(read.expires >= start + 3600000 && read.expires <= Date.now() + 3600000);
+const name = cookie.split("=")[0];
+const old = { token: read.token, expires: read.expires };
+const online = await seal(env, { ...old, sub: owner.sub, email: env.GOOGLE_OWNER_EMAIL }, old.expires, name);
+assert.deepEqual(await readLink(request("/", name + "=" + online), env, owner), old);
 assert.equal(await readLink(request("/", cookie), env, other), null);
 assert.equal(await readLink(request("/", cookie), changed, owner), null);
 assert.equal(await readLink(request("/", cookie), unset, owner), null);
@@ -81,8 +90,49 @@ for (const invalid of ["openid", "email " + scope, "openid email profile " + sco
 }
 result.scope = "openid email " + scope;
 assert.equal((await googleLink(request(path, flow), env, owner)).status, 303);
+delete result.refresh_token;
+assert.equal((await googleLink(request(path, flow), env, owner)).status, 502);
+result.refresh_token = read.refresh;
 userinfo.email_verified = false;
 assert.equal((await googleLink(request(path, flow), env, owner)).status, 403);
 userinfo.email_verified = true;
 userinfo.email = changed.GOOGLE_OWNER_EMAIL;
 assert.equal((await googleLink(request(path, flow), env, owner)).status, 403);
+
+const fresh = { access_token: crypto.randomUUID(), expires_in: 1800, token_type: "Bearer" };
+let reply = () => Response.json(fresh);
+globalThis.fetch = async (url, options) => {
+  assert.equal(url, "https://oauth2.googleapis.com/token");
+  assert.equal(options.method, "POST");
+  assert.equal(options.redirect, "manual");
+  assert.deepEqual(Object.fromEntries(options.body), {
+    client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET,
+    grant_type: "refresh_token", refresh_token: read.refresh,
+  });
+  return reply();
+};
+const before = Date.now();
+const renewed = await renewLink(env, read.refresh);
+assert.equal(renewed.token, fresh.access_token);
+assert.equal(renewed.refresh, read.refresh);
+assert.ok(renewed.expires >= before + 1800000 && renewed.expires <= Date.now() + 1800000);
+const rotated = crypto.randomUUID();
+reply = () => Response.json({ ...fresh, scope: result.scope, refresh_token: rotated });
+assert.equal((await renewLink(env, read.refresh)).refresh, rotated);
+await assert.rejects(renewLink(env, undefined), /다시 연결/);
+for (const invalid of [
+  { token_type: "Basic" }, { scope: "openid" }, { scope: result.scope + " profile" },
+  { expires_in: 0 }, { expires_in: "3600" }, { refresh_token: null }, { access_token: "" },
+  { error: "invalid_grant" },
+]) {
+  reply = () => Response.json({ ...fresh, ...invalid });
+  await assert.rejects(renewLink(env, read.refresh), /권한이나 인증/);
+}
+for (const fail of [
+  () => Response.json({ error: read.refresh }, { status: 400 }),
+  () => Response.redirect("https://example.test/"),
+  () => { throw Error(read.refresh); },
+]) {
+  reply = fail;
+  await assert.rejects(renewLink(env, read.refresh), { message: "Google 인증 응답을 확인할 수 없습니다." });
+}

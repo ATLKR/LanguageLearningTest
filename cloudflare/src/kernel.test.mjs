@@ -3,7 +3,7 @@ import { openRenderer } from "./kernel.js";
 
 const info = { url: "https://gpu.example.test/", token: "synthetic-test-credential" };
 const calls = [];
-const jpeg = "/9j/2Q==";
+const pose = btoa("\0".repeat(523));
 let fail = false;
 class Kernel extends EventTarget {
   accept() { this.readyState = 1; }
@@ -18,13 +18,13 @@ class Kernel extends EventTarget {
     );
     calls.push(request);
     emit("error", {}, "different-request");
-    if (request.content.code.includes("venv.create")) {
-      emit("display_data", { data: { "application/json": { phase: "venv" } } });
+    if (request.metadata.lips) {
+      emit("display_data", { data: { "application/json": { phase: "cuda" } } });
     }
     if (fail) return emit("error", { ename: "RuntimeError", evalue: info.token });
     const input = request.metadata.avatar;
-    const frames = input && Array(Math.ceil(atob(input.pcm).length * 15 / (2 * input.rate))).fill(jpeg);
-    emit("display_data", { data: { "application/json": input ? { frames } : { idle: jpeg } } });
+    const frames = input && Array(Math.ceil(atob(input.pcm).length * 25 / (2 * input.rate))).fill(pose);
+    emit("display_data", { data: { "application/json": input ? { frames } : { verified:true } } });
     emit("status", { execution_state: "idle" });
     emit("execute_reply", { status: "ok" });
   }
@@ -42,19 +42,18 @@ globalThis.fetch = async (url, options) => {
   return { status: 101, webSocket: new Kernel() };
 };
 const renderer = await openRenderer(info, () => {});
-// FunASR's trainer imports oss2 even when only its encoder is used.
-assert.ok(calls[0].content.code.includes('"oss2==2.19.1"'), "Missing LiteAvatar import dependency");
-assert.ok(calls[0].content.code.includes('"--python", python'));
-assert.equal(renderer.idle, jpeg);
-assert.equal((await renderer.render(btoa("ab".repeat(24000)), 24000)).length, 15);
-assert.equal((await renderer.render(btoa("ab".repeat(8000)), 16000)).length, 8);
-assert.equal(calls[2].content.code, calls[3].content.code);
+assert.equal(calls[0].metadata.lips.length, 174);
+assert.doesNotMatch(calls[0].content.code, /venv\.create|pip install/);
+assert.equal((await renderer.render(btoa("ab".repeat(24000)), 24000, true)).length, 25);
+assert.equal((await renderer.render(btoa("ab".repeat(8000)), 16000, false)).length, 13);
+assert.equal(calls[1].metadata.avatar.reset, true);
+assert.equal(calls[1].content.code, calls[2].content.code);
 assert.ok(!calls[2].content.code.includes(calls[2].metadata.avatar.pcm));
 await assert.rejects(renderer.render("print(1)", 16000));
 await assert.rejects(renderer.render(btoa("ab".repeat(16001)), 16000));
-assert.equal(calls.length, 4);
+assert.equal(calls.length, 3);
 fail = true;
 await assert.rejects(renderer.render("AAA=", 16000), e => !e.message.includes(info.token));
 renderer.close();
 await assert.rejects(openRenderer(info, () => {}), error =>
-  /Colab .*Python.*RuntimeError/.test(error.message) && !error.message.includes(info.token));
+  /Colab .*GPU.*RuntimeError/.test(error.message) && !error.message.includes(info.token));

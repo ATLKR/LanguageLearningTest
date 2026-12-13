@@ -1,5 +1,6 @@
 import { handleAuth, readSession } from "./src/auth.js";
 import { googleLink, readLink } from "./src/link.js";
+import { cacheRequest } from "./src/cache.js";
 export { Lesson } from "./src/lesson.js";
 
 const json = (data, status = 200) => Response.json(data, {
@@ -12,6 +13,7 @@ export default {
     const path = url.pathname;
     if (path === "/healthz") return json({ ok: true });
     if (url.origin !== env.PUBLIC_ORIGIN) return json({ error: "invalid_origin" }, 403);
+    if (path.startsWith("/api/cache/")) return cacheRequest(request, env);
     if (path === "/api/live" && request.headers.get("Origin") !== env.PUBLIC_ORIGIN) {
       return json({ error: "invalid_origin" }, 403);
     }
@@ -30,8 +32,8 @@ export default {
       const headers = new Headers(asset.headers);
       headers.set("Referrer-Policy", "no-referrer");
       headers.set("Permissions-Policy", "microphone=(self), camera=()");
-      headers.set("Content-Security-Policy", "default-src 'self'; connect-src 'self' " +
-        url.origin.replace(/^http/, "ws") + "; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
+      headers.set("Content-Security-Policy", "default-src 'self'; connect-src 'self' blob: " +
+        url.origin.replace(/^http/, "ws") + "; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'");
       return new Response(asset.body, { status: asset.status, headers });
     }
 
@@ -50,7 +52,7 @@ export default {
     const linked = Boolean(link && link.expires > Date.now() + 20 * 60000);
     const openai = !!env.OPENAI_API_KEY;
     const gemini = !!env.GEMINI_API_KEY;
-    if (path === "/api/options") return json({ owner, openai, gemini, colab, linked });
+    if (path === "/api/options") return json({ owner, openai, gemini, colab, linked, renewable: !!link?.refresh });
     if (path !== "/api/live") return json({ error: "not_found" }, 404);
     if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return json({ error: "websocket_required" }, 426);

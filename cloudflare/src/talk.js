@@ -1,14 +1,24 @@
 import { openVoice } from "./voice.js";
 
-export async function talk(client, env, provider, renderer, finish) {
-  let voice, duration, timeout, rate, started;
+export async function talk(client, env, provider, renderer, finish, continuous = false) {
+  let voice, timeout, rate, lastInput = 0, lastMessage = Date.now();
   let phase = "connecting", input = 0, output = 0, messages = 0;
-  let pcm = "", pending = Promise.resolve(), queued = 0;
+  let packet = 0, first = 0, generation = 0, pcm = "", rendering = false;
+  let playUntil = 0, lastRendered = 0, reset = true;
+  const pending = [];
+
+  function discardFrames() {
+    generation++;
+    pcm = "";
+    pending.length = 0;
+    playUntil = 0;
+    reset = true;
+  }
 
   function cleanup() {
     if (phase === "closed") return;
     phase = "closed";
-    clearTimeout(duration);
+    discardFrames();
     clearTimeout(timeout);
     client.removeEventListener("message", receive);
     try { voice?.close(); } catch { /* A concurrent upstream disconnect already closed the socket. */ }
@@ -40,21 +50,60 @@ export async function talk(client, env, provider, renderer, finish) {
     timeout = setTimeout(() => stop(message), ms);
   }
 
-  // One Colab kernel accepts one request at a time. Order captions and turn boundaries with the frames.
-  function enqueue(action) {
-    pending = pending.then(() => {
-      if (phase !== "closed") return action();
-    }).catch(() => stop("Colab에서 입 모양을 생성하지 못했어요."));
+  function interrupt(ack) {
+    discardFrames();
+    send({ type: "interrupt", ack });
   }
 
-  function render(samples) {
-    if (++queued > 30) return stop("Colab 영상 생성이 지연돼 연습을 종료했어요.");
-    enqueue(async () => {
-      const data = btoa(samples);
-      const frames = await renderer.render(data, rate);
-      queued--;
-      send({ type: "audio", data, frames, fps: 15 });
-    });
+  function skipVideo(batch) {
+    return generation !== batch.generation || Date.now() > batch.expires || client.bufferedAmount > 512 * 1024;
+  }
+
+  // One kernel request at a time. Preserve imminent playback during bursts, never delay audio.
+  async function flush() {
+    if (!pcm) return;
+    while (pending.length && skipVideo(pending[0])) pending.shift();
+    if (pending.length === 12) pending.pop();
+    // Match the phone's 220 ms GPU playback lead and 120 ms late-frame allowance.
+    pending.push({ id: first, last: packet, generation, pcm, reset, expires: playUntil + 340 });
+    reset = false;
+    pcm = "";
+    if (rendering) return;
+    rendering = true;
+    while (pending.length) {
+      const batch = pending.shift();
+      if (skipVideo(batch)) continue;
+      try {
+        const frames = await renderer.render(btoa(batch.pcm), rate, batch.reset || batch.id !== lastRendered + 1);
+        if (skipVideo(batch)) continue;
+        lastRendered = batch.last;
+        send({ type: "frames", id: batch.id, frames, fps: 25 });
+      } catch {
+        discardFrames();
+        renderer = null;
+        send({ type: "status", gpu:false, message: "GPU 연결이 끊겨 기본 립싱크와 음성으로 계속합니다." });
+      }
+    }
+    rendering = false;
+  }
+
+  function audio(data) {
+    const bytes = atob(data);
+    output += bytes.length;
+    if (output > 30 * rate * 2) return stop("한 번의 응답이 30초를 넘었어요.");
+    if (typeof renderer?.render !== "function") return send({ type: "audio", data, id: ++packet });
+    const size = rate * 2 * 0.16; // 160 ms = four frames at 25 fps.
+    for (let offset = 0; offset < bytes.length;) {
+      const part = bytes.slice(offset, offset + size - pcm.length);
+      offset += part.length;
+      const id = ++packet;
+      send({ type: "audio", data: part === bytes ? data : btoa(part), id });
+      if (phase === "closed") return;
+      playUntil = Math.max(playUntil, Date.now()) + part.length * 500 / rate;
+      if (!pcm) first = id;
+      pcm += part;
+      if (pcm.length === size) flush();
+    }
   }
 
   function emit(event) {
@@ -63,52 +112,52 @@ export async function talk(client, env, provider, renderer, finish) {
     if (event.type === "ready") {
       rate = event.rate;
       phase = "idle";
-      duration = setTimeout(() => stop("오늘의 8분 연습을 마쳤어요."), 480000);
-      return send({ ...event, idle: renderer?.idle });
+      return send(renderer ? { ...event, gpu: true } : event);
     }
-    if (event.type === "caption") {
-      if (renderer && event.role === "tutor") return enqueue(() => send(event));
-      return send(event);
+    if (event.type === "caption" || event.type === "status") return send(event);
+    if (event.type === "interrupt") {
+      output = 0;
+      if (phase === "waiting") {
+        clearTimeout(timeout);
+        phase = "idle";
+      }
+      return interrupt();
     }
-    if (phase === "listening") {
+    if (!continuous && phase === "listening") {
       phase = "waiting";
       voice.end();
       send({ type: "reply" });
       if (phase === "closed") return;
     }
     if (event.type === "audio") {
-      phase = "waiting";
-      watch(40000, "음성이나 영상 응답이 지연돼 연습을 종료했어요.");
-      const bytes = atob(event.data);
-      output += bytes.length;
-      if (output > 30 * rate * 2) return stop("한 번의 응답이 30초를 넘었어요.");
-      if (!renderer) return send(event);
-      pcm += bytes;
-      while (pcm.length >= 2 * rate) {
-        render(pcm.slice(0, 2 * rate));
-        if (phase === "closed") return;
-        pcm = pcm.slice(2 * rate);
+      if (!continuous) {
+        phase = "waiting";
+        watch(40000, "음성 응답이 지연돼 연습을 종료했어요.");
       }
+      audio(event.data);
     } else if (event.type === "end") {
-      if (pcm) render(pcm);
-      pcm = "";
       output = 0;
-      enqueue(() => {
-        clearTimeout(timeout);
-        phase = "idle";
-        send(event);
-      });
+      clearTimeout(timeout);
+      if (!continuous) phase = "idle";
+      send(event);
+      flush();
+      reset = true;
     }
   }
 
   function receive({ data }) {
     if (phase === "closed") return;
-    if (++messages > 30000) return stop("음성 전송 횟수 제한을 넘었어요.");
+    const received = Date.now();
+    messages = Math.max(0, messages - (received-lastMessage)*.04) + 1;
+    lastMessage = received;
+    if (messages > 100) return stop("음성 전송 속도 제한을 넘었어요.");
     if (data instanceof ArrayBuffer) {
-      // Audio already in flight when GPT starts speaking belongs to the closed microphone turn.
       if (phase !== "listening") return;
-      input += data.byteLength;
-      if (input > 32000 * (1 + (Date.now() - started) / 1000)) {
+      // One second of burst tolerance. Long silences and mute toggles cannot bank extra credit.
+      const now = Date.now();
+      input = Math.max(0, input - (now - lastInput) * 32) + data.byteLength;
+      lastInput = now;
+      if (input > 32000) {
         return stop("마이크 전송 속도가 너무 빨라요.");
       }
       return voice.audio(data);
@@ -119,22 +168,24 @@ export async function talk(client, env, provider, renderer, finish) {
       catch { return stop("대화 요청을 읽을 수 없어요."); }
     }
     if (type === "stop") return stop();
+    if (type === "interrupt" && continuous) return interrupt(true);
     if (type === "start" && phase === "idle") {
       phase = "listening";
-      started = Date.now();
-      input = 0;
-      watch(60000, "한 번에 1분까지 말할 수 있어요.");
+      if (!continuous) {
+        discardFrames();
+        watch(60000, "한 번에 1분까지 말할 수 있어요.");
+      }
       voice.start();
     } else if (type === "end") {
       if (phase !== "listening") return;
-      phase = "waiting";
-      watch(40000, "음성 모델의 응답이 지연되고 있어요.");
+      phase = continuous ? "idle" : "waiting";
+      if (!continuous) watch(40000, "음성 모델의 응답이 지연되고 있어요.");
       voice.end();
     } else stop("지원하지 않는 대화 요청이에요.");
   }
 
   try {
-    voice = await openVoice(env, provider, emit);
+    voice = await openVoice(env, provider, emit, continuous);
     if (phase === "closed") voice?.close();
     else if (client.readyState !== 1) cleanup();
     else client.addEventListener("message", receive);

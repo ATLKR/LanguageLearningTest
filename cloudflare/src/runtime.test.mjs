@@ -46,7 +46,7 @@ test("polls one creation and verifies deletion by the matching runtime ID", asyn
     account, eligible, { name: op }, runtime => ({ name: op, done: true, response: runtime }),
     runtime => runtime, runtime => runtime, {}, gone,
   ]);
-  t.mock.method(globalThis, "setTimeout", (fn, ms) => { assert.equal(ms, 4000); fn(); });
+  t.mock.method(globalThis, "setTimeout", (fn, ms) => { assert.equal(ms, 1500); fn(); });
   assert.deepEqual(await start(), info);
   const { name, requestId } = receipts[0];
   assert.deepEqual(receipts, [{ name, requestId, gpu, pending: true }, { name, op, gpu }, { name, owned: true, gpu }]);
@@ -150,7 +150,7 @@ test("the allocation deadline includes the account checks and preserves the oper
   let now = 0;
   t.mock.method(Date, "now", () => now);
   const { start, receipts, requests } = scenario(t, [
-    () => { now += 14000; return account; }, eligible, { name: op }, ...Array(37).fill({ name: op }),
+    () => { now += 14000; return account; }, eligible, { name: op }, ...Array(39).fill({ name: op }),
   ]);
   t.mock.method(globalThis, "setTimeout", (fn, ms) => { now += ms; fn(); });
   await assert.rejects(start, /초과/);

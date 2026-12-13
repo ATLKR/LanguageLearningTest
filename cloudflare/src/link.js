@@ -53,10 +53,44 @@ export async function readLink(request, env, session) {
   const data = await unseal(env, readCookie(request, LINK), LINK);
   if (!session?.sub || data?.sub !== session.sub || data.expires <= Date.now() ||
       !env.GOOGLE_OWNER_EMAIL || data.email !== env.GOOGLE_OWNER_EMAIL) return null;
-  return { token: data.token, expires: data.expires };
+  // Cookies from a previous online-only consent have no refresh grant.
+  return { token: data.token, expires: data.expires, ...(data.refresh && { refresh: data.refresh }) };
 }
 
-// The caller has already checked the SSO owner. No refresh token or server-side token cache.
+const validToken = value => typeof value === "string" && /^\S+$/.test(value);
+
+async function exchange(env, grant) {
+  const { GOOGLE_CLIENT_ID: client_id, GOOGLE_CLIENT_SECRET: client_secret } = env;
+  if (!client_id || !client_secret) throw Error("Google 연결 설정이 필요합니다.");
+  let result;
+  try {
+    const response = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000),
+      body: new URLSearchParams({ client_id, client_secret, ...grant }),
+    });
+    if (response.status !== 200 || !/^application\/json(?:\s*;\s*charset="?utf-8"?)?$/i.test(
+      response.headers.get("content-type") || "")) throw Error();
+    result = await response.json();
+  } catch {
+    throw Error("Google 인증 응답을 확인할 수 없습니다.");
+  }
+  const refresh = result?.refresh_token === undefined ? grant.refresh_token : result.refresh_token;
+  if (result?.token_type !== "Bearer" || "error" in result ||
+      ((!grant.refresh_token || result.scope !== undefined) && !approvedScopes(result.scope)) ||
+      !validToken(result.access_token) || !validToken(refresh) ||
+      !Number.isSafeInteger(result.expires_in) || result.expires_in < 1) {
+    throw Error("Google Colab 권한이나 인증 응답이 올바르지 않습니다.");
+  }
+  return { token: result.access_token, refresh, expires: Date.now() + Math.min(3600, result.expires_in) * 1000 };
+}
+
+// Only renew an owner-verified grant already held by the running lesson.
+export async function renewLink(env, refresh) {
+  if (!validToken(refresh)) throw Error("Google Colab에 다시 연결하세요.");
+  return exchange(env, { grant_type: "refresh_token", refresh_token: refresh });
+}
+
+// The caller has already checked the SSO owner.
 export async function googleLink(request, env, session) {
   const url = new URL(request.url);
   const headers = new Headers({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
@@ -82,7 +116,7 @@ export async function googleLink(request, env, session) {
     headers.append("Set-Cookie", cookie(FLOW, flow, 600));
     const params = new URLSearchParams({
       client_id, redirect_uri, state, scope: SCOPES.join(" "), login_hint: email,
-      response_type: "code", access_type: "online",
+      response_type: "code", access_type: "offline", prompt: "consent",
       code_challenge_method: "S256", code_challenge: base64url.encode(await digest(verifier)),
     });
     return redirect("https://accounts.google.com/o/oauth2/v2/auth?" + params);
@@ -97,30 +131,17 @@ export async function googleLink(request, env, session) {
   }
   const code = params.get("code");
   if (params.has("error") || !code) return fail(403, "Google 연결을 승인하지 않았습니다.");
-  let result;
+  let link;
   try {
-    const response = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000),
-      body: new URLSearchParams({
-        client_id, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri, code,
-        grant_type: "authorization_code", code_verifier: flow.verifier,
-      }),
+    link = await exchange(env, {
+      redirect_uri, code, grant_type: "authorization_code", code_verifier: flow.verifier,
     });
-    if (!response.ok) return fail(502, "Google 인증 실패 (" + response.status + ")");
-    result = await response.json();
-  } catch {
-    return fail(502, "Google 인증 응답을 확인할 수 없습니다.");
+  } catch (error) {
+    return fail(502, error.message);
   }
-  if (result?.error || result?.token_type !== "Bearer" || !approvedScopes(result.scope) ||
-      typeof result.access_token !== "string" || !result.access_token ||
-      !Number.isSafeInteger(result.expires_in) || result.expires_in < 1) {
-    return fail(502, "Google Colab 권한이나 인증 응답이 올바르지 않습니다.");
-  }
-  const ttl = Math.min(3600, result.expires_in);
-  const expires = Date.now() + ttl * 1000;
   try {
     const response = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
-      headers: { Authorization: "Bearer " + result.access_token },
+      headers: { Authorization: "Bearer " + link.token },
       redirect: "manual", signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) return fail(502, "Google 계정 확인 실패 (" + response.status + ")");
@@ -131,7 +152,9 @@ export async function googleLink(request, env, session) {
   } catch {
     return fail(502, "Google 계정 정보를 확인할 수 없습니다.");
   }
-  const linked = await seal(env, { sub: session.sub, email, token: result.access_token, expires }, expires, LINK);
+  const ttl = Math.ceil((link.expires - Date.now()) / 1000);
+  if (ttl < 1) return fail(502, "Google 인증이 만료됐습니다.");
+  const linked = await seal(env, { sub: session.sub, email, ...link }, link.expires, LINK);
   if (linked.length > 3900) return fail(502, "인증 응답이 브라우저 저장 한도를 넘었습니다.");
   headers.append("Set-Cookie", cookie(LINK, linked, ttl));
   return redirect("/");
