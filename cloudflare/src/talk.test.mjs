@@ -221,6 +221,8 @@ test("barge-in invalidates rendering, pending work and partial audio without res
   assert.deepEqual(client.sent.at(-1), { type: "interrupt", ack: true });
   client.push(new ArrayBuffer(1280));
   assert.ok(upstream.sent.at(-1).realtimeInput.audio);
+  speak("stale!");
+  upstream.push({ serverContent: { turnComplete: true } });
   speak("yz");
   upstream.push({ serverContent: { turnComplete: true } });
   release(["old"]);
@@ -232,6 +234,48 @@ test("barge-in invalidates rendering, pending work and partial audio without res
     [{ type: "frames", id: 4, frames: ["new"], fps: 25 }]);
 });
 
+test("a Gemini cut follows the open reply across phone reattachment, never the next reply", async t => {
+  const rendered = [];
+  const { client, upstream } = await connect(t, {
+    async render(data) { rendered.push(atob(data)[0]); return []; },
+  }, "gemini", true);
+  const push = serverContent => upstream.push({ serverContent });
+  const speak = text => push({ outputTranscription: { text }, modelTurn: { parts: [part(text.repeat(7680))] } });
+  const cue = gesture => upstream.push({ toolCall: { functionCalls: [
+    { id: gesture, name: "show_cue", args: { expression: "smile", gesture } },
+  ] } });
+  for (const boundary of ["after resume", "end while away", "interrupt while away", "already ended"]) {
+    speak("a");
+    if (boundary === "already ended") push({ turnComplete: true });
+    client.push({ type: "interrupt" });
+    client.detached = true;
+    client.dispatchEvent(new Event("detach"));
+    if (boundary !== "already ended") speak("b");
+    if (boundary === "end while away") push({ turnComplete: true });
+    if (boundary === "interrupt while away") push({ interrupted: true });
+    client.detached = false;
+    client.push({ type: "start" });
+    client.sent.length = 0;
+    push({ inputTranscription: { text: "oui" } });
+    if (boundary === "after resume" || boundary === "interrupt while away") {
+      cue("two");
+      assert.equal(upstream.sent.at(-1).toolResponse.functionResponses[0].response.result, "ok");
+      upstream.push({ toolCall: { functionCalls: [{ id: "mode", name: "set_mode", args: { mode: "calm" } }] } });
+      speak("c");
+      push({ groundingMetadata: { groundingChunks: [{ web: { uri: "https://example.com/" } }] }, turnComplete: true });
+      assert.deepEqual(client.sent.map(e => e.type), boundary === "after resume" ? ["caption", "end"] : ["caption"], boundary);
+    }
+    cue("wave");
+    speak("d");
+    push({ turnComplete: true });
+    await tick();
+    assert.deepEqual(rendered.splice(0), ["a", "d"], boundary);
+    assert.deepEqual(client.sent.filter(e => e.type === "caption").map(e => e.text), ["oui", "d"], boundary);
+    assert.equal(client.sent.filter(e => e.type === "audio").length, 1, boundary);
+    assert.deepEqual(client.sent.filter(e => e.type === "cue").map(e => e.gesture), ["wave"], boundary);
+  }
+});
+
 test("provider interruption drops the canceled batch and keeps Gemini automatic input active", async t => {
   const render = t.mock.fn(async data => [atob(data)]);
   const { client, upstream } = await connect(t, { render }, "gemini", true);
@@ -241,8 +285,12 @@ test("provider interruption drops the canceled batch and keeps Gemini automatic 
   assert.deepEqual(client.sent.map(e => e.type), ["ready", "audio", "interrupt"]);
   assert.deepEqual(client.sent.at(-1), { type: "interrupt" });
   client.push(new ArrayBuffer(1280));
+  // A delayed phone cut can cross the provider boundary and the next pre-audio caption.
+  upstream.push({ serverContent: { outputTranscription: { text: "Bonjour" } } });
+  client.push({ type: "interrupt" });
   upstream.push({ serverContent: { modelTurn: { parts: [part("cd")] }, turnComplete: true } });
   await tick();
+  assert.deepEqual(client.sent.filter(e => e.type === "caption").map(e => e.text), ["Bonjour"]);
   assert.equal(upstream.sent.filter(e => e.realtimeInput?.audio).length, 2);
   assert.deepEqual(client.sent.at(-1), { type: "frames", id: 2, frames: ["cd"], fps: 25 });
 });

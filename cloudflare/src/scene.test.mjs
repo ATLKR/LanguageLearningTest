@@ -194,6 +194,28 @@ const rim = mesh.vertices.length/7
 assert.ok(face.getY(rim+4)-face.getY(rim+5)>aperture/2)
 assert.ok(Math.abs(face.getY(rim+2)-face.getY(rim+3))<.01)
 assert.ok(Math.abs(face.getY(81)-face.getY(178)-aperture)<1)
+// View the pursed corners through the camera, including a tilted head.
+// The side tangent should turn by less than 60 degrees at contact.
+const project = i => [(face.getX(i)+35)/(1-face.getZ(i)/2250),(face.getY(i)-78)/(1-face.getZ(i)/2250)]
+function checkCorners() {
+  for (const [tip,edge] of [[rim+2,rim+18],[rim+14,rim+20]]) {
+    const [x,y] = project(tip)
+    const [a,b] = project(edge), [c,d] = project(edge+1)
+    assert.ok((a-x)*(c-x)+(b-y)*(d-y)<-.5*Math.hypot(a-x,b-y)*Math.hypot(c-x,d-y))
+  }
+}
+let gap = 0
+for (const [jaw,round] of [[.612,.734],[.673,.783],[.677,.713]]) {
+  await pose({speaking:true,pose:packet(jaw,round),...cue('curious')})
+  checkCorners()
+  const height = face.getY(rim+8)-face.getY(rim+9)
+  assert.ok(height>=gap)
+  gap = height
+}
+await pose({speaking:true,volume:.55,vowel:.08})
+checkCorners()
+await pose({speaking:true,pose:packet(0,0),...cue('curious')})
+assert.equal(mouthVisible,false)
 // 25 fps /a/ to /o/ to /m/: no sliding incisors or delayed closure.
 const transition = ms => {
   const k = Math.max(0,(ms-400)/200)

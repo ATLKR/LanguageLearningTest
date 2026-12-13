@@ -517,6 +517,29 @@ test("Gemini bounds pre-audio text and closes on overflow without exposing it", 
   voice.close();
 });
 
+test("Gemini acknowledges tools without applying canceled cues, sources or mode changes", async t => {
+  const { sent, events, incoming, emit } = service(t);
+  const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true);
+  incoming({ setupComplete: {} });
+  const mode = { id: "mode", name: "set_mode", args: { mode: "calm" } };
+  const cue = { id: "cue", name: "show_cue", args: { expression: "smile", gesture: "wave" } };
+  const groundingMetadata = { groundingChunks: [{ web: { uri: "https://example.com/" } }] };
+  incoming({
+    serverContent: { interrupted: true, groundingMetadata, inputTranscription: { text: "Oui" } },
+    toolCall: { functionCalls: [mode, cue, { ...cue, id: "canceled" }] },
+    toolCallCancellation: { ids: ["canceled"] },
+  });
+  assert.deepEqual(sent.at(-1).toolResponse.functionResponses.map(r => [r.id, r.response.result]),
+    [["mode", "ok"], ["cue", "ok"]]);
+  incoming({ serverContent: { turnComplete: true, groundingMetadata } });
+  assert.deepEqual(events.map(e => e.type), ["ready", "interrupt", "caption"]);
+  assert.equal(events.at(-1).text, "Oui");
+  incoming({ toolCall: { functionCalls: [{ ...mode, id: "next" }, { ...cue, id: "fresh" }] } });
+  incoming({ serverContent: { groundingMetadata, turnComplete: true } });
+  assert.deepEqual(events.slice(3).map(e => e.type), ["mode", "cue", "sources", "end"]);
+  voice.close();
+});
+
 test("hands-free Gemini interrupts playback, ignores a canceled tail and keeps listening", async t => {
   const { sent, events, incoming, emit } = service(t);
   const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true);

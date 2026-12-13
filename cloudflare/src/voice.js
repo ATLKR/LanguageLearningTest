@@ -14,7 +14,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   let socket, deadline, clock, drain, waiting, quietTimer;
   let ready = false, talking = false, closed = false;
   let voiced = false, quietBytes = 0, pendingCue;
-  let interrupted = false;
+  let interrupted;
   let gemini, prefix = "";
   let handle, goAway = false, queued, lastRenewal = -Infinity;
   let camera = false, lastFrame = -Infinity, mode = "conversation";
@@ -23,13 +23,18 @@ export async function openVoice(env, provider, emit, continuous = false, attache
 
   function setMode(next) {
     if (!modes.includes(next)) return false;
+    if (interrupted) return true;
     if (next !== mode) emit({ type: "mode", mode: next });
     mode = next;
     return true;
   }
 
-  function interrupt() {
+  function interrupt(cut = false) {
     if (!gpt) {
+      if (cut) {
+        interrupted = "phone";
+        return finishGemini(true);
+      }
       if (gemini) gemini.discardedChars += prefix.length;
       prefix = "";
       return;
@@ -350,6 +355,13 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       if (update) handle = update.resumable === true && typeof update.newHandle === "string" && update.newHandle;
       if (event.goAway) goAway = true;
       if (goAway && handle) return renew();
+      const content = event.serverContent;
+      // Cancellation covers every part of the reply until turnComplete, across phone reconnects.
+      if (continuous && content?.interrupted && interrupted !== "provider") {
+        interrupted = "provider";
+        finishGemini(true);
+        emit({ type: "interrupt" });
+      }
       if (!interrupted && Array.isArray(event.toolCall?.functionCalls) && event.toolCall.functionCalls.length) {
         if (gemini?.generated) finishGemini(false);
         const m = geminiStats();
@@ -360,19 +372,15 @@ export async function openVoice(env, provider, emit, continuous = false, attache
         m.beforeToolZero ??= m.zeroChunks;
         m.beforeToolVoiced ??= m.voicedChunks;
       }
-      handleTools(event, send, emit, setMode);
-      const content = event.serverContent;
+      // Acknowledge blocking calls even when their cues, mode changes and sources are obsolete.
+      handleTools(event, send, interrupted ? () => {} : emit, setMode);
       if (!content || closed) return;
-      // A VAD onset alone does not confirm the provider canceled the tutor's turn.
-      if (continuous && content.interrupted && !interrupted) {
-        interrupted = true;
-        finishGemini(true);
-        emit({ type: "interrupt" });
-      }
       caption("user", content.inputTranscription?.text);
-      // Gemini closes an interrupted turn with turnComplete. Discard the canceled tail.
       if (interrupted) {
-        if (content.turnComplete) interrupted = false;
+        if (content.turnComplete) {
+          if (interrupted === "phone") emit({ type: "end" });
+          interrupted = undefined;
+        }
         return;
       }
       const { text, endOffset } = content.outputTranscription ?? {};

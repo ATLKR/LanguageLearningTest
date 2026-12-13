@@ -139,11 +139,24 @@ export async function createCamille(canvas) {
   // upper and lower lips. The extra faces collapse when the lips unround.
   const rim = [191,95,80,88,81,178,82,87,13,14,312,317,311,402,310,318,415,324]
   const surface = points.concat(rim.map(i=>points[i]))
+  const corners = []
   for (let j=0;j<rim.length;j++) {
     const i = rim[j], end = points.length+j
     uv.push(uv[i*2],uv[i*2+1])
     articulation.push(articulation[i*2],articulation[i*2+1])
-    if (j>=2) indices.push(rim[j-2],i,end, rim[j-2],end,end-2)
+    if (j<2) continue
+    const a = rim[j-2]
+    if ([4,5,14,15].includes(j)) {
+      const k = surface.length
+      surface.push({z:(points[a].z+points[i].z)/2,travel:0})
+      corners.push([a,i,end,k])
+      indices.push(a,i,end, a,end,k, a,k,end-2)
+    } else indices.push(a,i,end, a,end,end-2)
+  }
+  for (const [a,b] of corners) {
+    for (const map of [uv,articulation]) {
+      map.push((map[2*a]+map[2*b])/2,(map[2*a+1]+map[2*b+1])/2)
+    }
   }
   const position = new THREE.Float32BufferAttribute(new Float32Array(surface.length * 3), 3)
   position.setUsage(THREE.DynamicDrawUsage)
@@ -373,6 +386,13 @@ export async function createCamille(canvas) {
         pt.fromBufferAttribute(position,i).lerp(opposite,rounded*(section>=3 ? .5 : .06))
           .lerp(midpoint,rounded*inset)
         position.setXYZ(points.length+j,pt.x,pt.y,pt.z)
+      }
+      // Round each corner inside its original triangle. The two points on
+      // the lip edge share UVs, so the new sample stays at the UV midpoint.
+      for (const [a,,end,k] of corners) {
+        pt.fromBufferAttribute(position,end-2).lerp(opposite.fromBufferAttribute(position,a),.25)
+          .lerp(opposite.fromBufferAttribute(position,end),.5)
+        position.setXYZ(k,pt.x,pt.y,pt.z)
       }
       position.needsUpdate = true
       mouth.visible = jaw>.002

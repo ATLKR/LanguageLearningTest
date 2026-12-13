@@ -185,7 +185,8 @@ export async function talk(client, env, provider, renderer, finish, continuous =
     if (type === "stop") return stop();
     if (continuous && phase !== "connecting") {
       if (type === "interrupt") {
-        voice.interrupt();
+        // A cut arriving after the turn ended must leave the next caption prefix intact.
+        if (provider !== "gemini" || output) voice.interrupt(true);
         output = 0;
         return interrupt(true);
       }
