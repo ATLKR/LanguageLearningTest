@@ -186,6 +186,27 @@ test('the elbow follows the shoulder while the wrist pivots without stretching',
   hand.dispose()
 })
 
+test('the thumb rolls toward the camera once, then settles around the forearm axis', () => {
+  const scene = new THREE.Scene(), hand = createHand(scene)
+  const cue = {gesture:'thumbs_up',at:0}, shoulderMotion = new THREE.Vector3()
+  function pose(now,move=1) {
+    hand.update({cue,now,move,shoulderMotion})
+    const mesh = scene.children[0], {position} = mesh.geometry.attributes
+    const axis = new THREE.Vector3().fromBufferAttribute(position,0)
+      .lerp(new THREE.Vector3().fromBufferAttribute(position,12),.5).applyQuaternion(mesh.quaternion)
+    return {axis,rotation:mesh.quaternion.clone(),version:position.version}
+  }
+  const still = pose(560,0), reach = pose(560), hold = pose(1600)
+  const angle = still.rotation.angleTo(hold.rotation)
+  assert.ok(angle>.05 && angle<.09)
+  assert.ok(still.rotation.angleTo(reach.rotation)>2*angle)
+  assert.ok(still.axis.distanceTo(hold.axis)<.001)
+  assert.equal(reach.version,hold.version)
+  assert.deepEqual(hold,pose(2400))
+  assert.deepEqual(still,pose(2400,0))
+  hand.dispose()
+})
+
 test('the optional skin loads off the render path and late uploads are discarded', async t => {
   const idle = [], uploads = [], disposed = []
   const renderer = {initTexture:map=>uploads.push(map)}

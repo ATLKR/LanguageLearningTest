@@ -95,6 +95,27 @@ assert.ok((await pose(cue('smile')))[4] > rest[4])
 // A neutral CUDA packet still permits expression at the corners of the lips.
 const gpu = new Uint8Array(523).fill(128)
 gpu[0] = 0
+// Project the nose onto the brow line to distinguish a turn from a tilt
+// or a sideways shift of the entire portrait.
+async function speechTurn(volume, mode, reduced = false) {
+  const offsets = []
+  for (const t of [800,1880]) {
+    await pose(ms => ({speaking:true, pose:gpu, volume:ms>=280 ? volume : 0, mode}),reduced,t)
+    assert.equal(mouthVisible,false)
+    assert.equal(face.getX(543),rest[8])
+    const [[x,y],[u,v],[a,b]] = [105,334,1].map(i => {
+      const scale = 1-face.getZ(i)/2250
+      return [(face.getX(i)+35)/scale,(face.getY(i)-78)/scale]
+    })
+    offsets.push(((a-x)*(u-x)+(b-y)*(v-y))/((u-x)**2+(v-y)**2))
+  }
+  return Math.abs(offsets[0]-offsets[1])
+}
+const arc = await speechTurn(.7)
+assert.ok(arc>.015 && arc<.05)
+assert.ok(await speechTurn(.28)>.012) // A quieter phrase still has a turn.
+assert.ok(await speechTurn(0)<.01 && await speechTurn(.7,'calm')<.01)
+assert.equal(await speechTurn(.7,'conversation',true),0)
 const talking = await pose({pose:gpu, ...cue('smile')})
 assert.ok(talking[4] > rest[4])
 // A slight change of yaw can round the projected Float32 gap differently.

@@ -216,7 +216,7 @@ export async function createCamille(canvas) {
   const pivot = new THREE.Vector3(-24,84,-165), pt = new THREE.Vector3()
   const opposite = new THREE.Vector3(), midpoint = new THREE.Vector3()
   const rest = new THREE.Vector3(), target = rest.clone(), follow = rest.clone(), posture = rest.clone()
-  let shiftAt = 0
+  let shiftAt = 0, phrase = 0, neck = 0
   let last = 0, nextBlink = 2.4, nodAt = -4, voiced = 0, lastVoice = -4
   let focus = 0, glance = 0, thinkingAt, nodSize = 0
   let smile = 0, surprise = 0, curious = 0
@@ -308,13 +308,28 @@ export async function createCamille(canvas) {
         move*(.016*sin(.67*t)-.012*attention+posture.z*(1-surprise))+.061*curious-.093*surprise-.047*reaction)
       rotation.setFromEuler(angle)
       const lean = move*(attention*18+focus*24-posture.y*1.45)+curious*34+surprise*40
-      // Counter-rotate the eyes during a small change in head direction.
-      const gaze = (move*glance*.06-turn)*(1-blink)
+      // Measure the accent against the slower phrase level. The neck leads
+      // the torso a little and lets a deliberate nod take precedence.
+      phrase = damp(phrase,speaking ? volume : 0,2,dt)
+      const stress = Math.min(1,emphasis/(.25+phrase))
+      neck = damp(neck,.0013*follow.x*stress,11,dt)
+      // Keep the left nostril in view, accounting for camera parallax.
+      const limit = Math.min(0,-.044-angle.y-shift/distance)
+      const arc = Math.max(limit,detail*neck)*(1-smoothstep(pitch,0,.055))
+      const twist = sin(arc), recede = Math.cos(arc)-1
+      const gaze = (move*glance*.06-turn-.55*arc)*(1-blink)
       const squint = 2*smile+detail*smile+1.4*intent
       const release = reaction-gasp+.5*intent-.55*detail*smile
       const lift = move*(3.5*focus+4*emphasis+6*Math.max(0,volume-emphasis))+surprise*17
       function pose(buffer,i,x,y,z,h) {
-        pt.set(x,y,z).sub(pivot).applyQuaternion(rotation).add(pivot)
+        pt.set(x,y,z).sub(pivot)
+        // Fade the extra rotation before the steep temple and ear contours.
+        // The dental arch and both lips share the full neck transform.
+        const w = smoothstep(z,-120,-45)
+        const tx = pt.x, tz = pt.z
+        pt.x += (tx*recede+tz*twist)*w
+        pt.z += (tz*recede-tx*twist)*w
+        pt.applyQuaternion(rotation).add(pivot)
         // Compensate for the studio camera offset at each depth. Blend neck roll
         // into the shoulders and pin the backdrop, including during a lean.
         const scale = 1-z/distance

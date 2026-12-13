@@ -415,11 +415,15 @@ export function createHand(scene,renderer) {
         // wide wave. Reach once and settle onto the smoothed voice envelope.
         const follow = gesture==='wave' ? .28 : .8
         const counter = (1-follow)*rise/elbow.length()
-        const reach = move*rise*follow*(.8*(1-smoothstep(t,.55,1.55))+.7*emphasis)
+        const extension = 1-smoothstep(t,.55,1.55)
+        const reach = move*rise*follow*(.8*extension+.7*emphasis)
         swing.setFromEuler(angles.set(.058*reach-counter*shoulderMotion.z,
           .01*reach,counter*shoulderMotion.x-.018*reach))
         hand.quaternion.premultiply(swing)
         hand.position.sub(elbow.applyQuaternion(swing))
+        // Present the thumb, then relax the forearm roll from 12° to 4°.
+        // The transformed wrist-to-elbow axis keeps both joints in place.
+        if (up) hand.rotateOnWorldAxis(elbow.normalize(),-move*rise*(.07+.14*extension))
       }
     },
     dispose() {
