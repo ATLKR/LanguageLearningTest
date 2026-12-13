@@ -4,6 +4,9 @@ import hashlib, json, subprocess, sys, tempfile, venv
 from pathlib import Path
 from IPython.display import display
 
+def phase(name):
+    display({"application/json": {"phase": name}}, raw=True)
+
 root = Path(tempfile.mkdtemp(prefix="tutor-", dir="/content"))
 def checkout(repo, commit, dest):
     def git(*args):
@@ -15,33 +18,41 @@ def checkout(repo, commit, dest):
         raise ValueError("Unexpected source revision")
     git("checkout", "-q", "--detach", commit)
 
+phase("app")
 checkout("ATLKR/LanguageLearningTest", "7adf6534a93db573776d4b6382c270c54802b88f", root)
+phase("avatar")
 checkout("HumanAIGC/lite-avatar", "5b7ec850945e03d56fb290b05fb68440c359fa86", root / "lite-avatar")
 
-# Keep the notebook's NumPy separate. Reuse Colab's CUDA build of PyTorch.
-venv.create(root / ".env-gpu", with_pip=True, system_site_packages=True)
+# Reuse Colab's pip and CUDA build without requiring the optional ensurepip module.
+phase("venv")
+venv.create(root / ".env-gpu", with_pip=False, symlinks=True, system_site_packages=True)
 python = str(root / ".env-gpu/bin/python")
 deps = (root / "requirements-colab.txt").read_text().split("fastapi==")[0]
 packages = [line.strip() for line in deps.splitlines() if line.strip() and not line.startswith("#")]
-subprocess.run([python, "-m", "pip", "install", "-q", *packages, "onnxruntime==1.20.1", "oss2==2.19.1",
+phase("pip")
+subprocess.run([sys.executable, "-m", "pip", "--python", python, "install", "-q", *packages, "onnxruntime==1.20.1", "oss2==2.19.1",
                 "torch-complex==0.4.4", "humanfriendly", "h5py"], check=True, timeout=240)
 `;
 
 const load = String.raw`
+phase("patch")
 sys.path.insert(0, str(root))
 from colab.run_colab import WEIGHTS, ensure_repo, ensure_weights
 ensure_repo()
+phase("weights")
 ensure_weights(None)
 # ModelScope HumanAIGC-Engineering/LiteAvatarGallery, lite_avatar_weights manifest.
 expected = {
     "model.pb": "5bba782a5e9196166233b9ab12ba04cadff9ef9212b4ff6153ed9290ff679025",
     "model_1.onnx": "312f0213a23a1c17ecb66f9edf8413b8ef193c0d4d2f5f9dd6714a178492c34c",
 }
+phase("digest")
 for name, path in WEIGHTS:
     with path.open("rb") as model:
         if hashlib.file_digest(model, "sha256").hexdigest() != expected[name]:
             raise ValueError("Model integrity check failed")
 
+phase("cuda")
 worker = r'''
 import base64, json, sys
 output = sys.stdout
@@ -120,6 +131,11 @@ export async function openRenderer(connectionInfo, status) {
   const ws = upgraded.webSocket;
   if (!ws || upgraded.status !== 101) throw Error("Colab 커널 연결 실패 (" + upgraded.status + ")");
   let pending, closed = false;
+  const phases = {
+    app: "튜터 코드 다운로드", avatar: "LiteAvatar 다운로드", venv: "Python 환경 구성",
+    pip: "패키지 설치", patch: "LiteAvatar 초기화", weights: "모델 다운로드",
+    digest: "모델 무결성 확인", cuda: "GPU 모델 로드",
+  };
   function close(reason = "Colab 연결 종료") {
     if (closed) return;
     closed = true;
@@ -142,7 +158,14 @@ export async function openRenderer(connectionInfo, status) {
       const name = msg.content?.ename;
       return close(pending.label + " 실패" + (/^[A-Za-z]{1,50}Error$/.test(name) ? " (" + name + ")" : ""));
     }
-    if (kind === "display_data") pending.result = msg.content?.data?.["application/json"];
+    if (kind === "display_data") {
+      pending.result = msg.content?.data?.["application/json"];
+      const phase = pending.result?.phase;
+      if (Object.hasOwn(phases, phase)) {
+        pending.label = "Colab " + phases[phase];
+        status(pending.label + " 중");
+      }
+    }
     if (kind === "execute_reply") pending.replied = true;
     if (kind === "status" && msg.content?.execution_state === "idle") pending.idle = true;
     if (pending.replied && pending.idle) {
@@ -170,7 +193,7 @@ export async function openRenderer(connectionInfo, status) {
     });
   }
   status("아바타 실행 환경 준비 중");
-  await execute(setup, {}, "아바타 설치", 360000);
+  await execute(setup, {}, "Colab 아바타 설치", 360000);
   status("AI 얼굴 모델을 검증하고 GPU에 불러오는 중");
   const idle = (await execute(load, {}, "GPU 로드", 360000))?.idle;
   if (typeof idle !== "string" || !idle.startsWith("/9j/") || idle.length > 500000) {
