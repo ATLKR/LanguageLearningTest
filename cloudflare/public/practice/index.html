@@ -129,6 +129,14 @@
         <button id="refreshStatus" type="button">새로고침</button>
       </div>
       <p id="connectionEvents" tabindex="0" aria-label="최근 연결 기록"></p>
+      <fieldset id="quality">
+        <legend>통화 품질 점검</legend>
+        <label for="sample">색과 모양을 묻는 합성 WAV 파일 · 최대 10초, 16kHz 모노 PCM 16비트</label>
+        <input id="sample" type="file" accept=".wav,audio/wav" autocomplete="off">
+        <p id="qualityNote">시작하면 선택한 모델에 파일의 음성과 무작위 도형 이미지 한 종류를 보내요. 마이크와 카메라는 켜지 않아요. API 요금이 발생하고 정밀 립싱크를 선택하면 Colab 단위도 사용해요. 화면을 벗어나면 점검이 끝나고 결과와 자막이 지워져요.</p>
+        <button id="check" type="button" aria-describedby="qualityNote" disabled>점검 시작 (유료)</button>
+        <p id="qualityResult" role="status"></p>
+      </fieldset>
     </details>
     <details id="privacy" class="note">
       <summary>개인정보 처리방침</summary>

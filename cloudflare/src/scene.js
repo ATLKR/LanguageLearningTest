@@ -8,13 +8,15 @@ const width = 1122, height = 1402, distance = 2250
 const { sin, exp, PI } = Math
 const { damp, smoothstep } = THREE.MathUtils
 const vertexShader = `
+  uniform float blink;
   attribute vec2 articulation;
-  attribute float depth;
+  attribute float depth, lidTravel;
   varying float referenceW;
   varying vec2 resting, talking;
   void main() {
     referenceW = depth;
-    resting = uv*depth;
+    // Keep the iris at its original scale as the eyelid moves across it.
+    resting = (uv + vec2(0., blink*lidTravel))*depth;
     talking = articulation*depth;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
   }
@@ -24,20 +26,26 @@ const fragmentShader = `
   uniform float blink, jaw;
   varying vec2 resting, talking;
   varying float referenceW;
-  float lid(vec2 eye) {
-    vec2 p = (resting/referenceW - eye) / vec2(73., 40.);
-    p.y += .16 * p.x;
-    float mask = 1. - smoothstep(.81, 1.16, length(p));
-    return mask * (1. - smoothstep(blink * 2.85 - 1.45, blink * 2.85 - .88, p.y));
-  }
   void main() {
-    float eyes = lid(vec2(416.,544.)) + lid(vec2(644.,533.));
-    float lips = 1. - smoothstep(.82, 1.2, length((resting/referenceW - vec2(555.,780.)) / vec2(135.,61.)));
-    vec2 size = vec2(1122.,1402.)*referenceW;
-    vec2 studio = mat2(.758765,-.001264,.000559,.7463547)*(resting/referenceW) + vec2(227.633566,163.0555);
+    vec2 p = resting/referenceW, detailUV = talking/referenceW;
+    vec2 studio = mat2(.758765,-.001264,.000559,.7463547)*p + vec2(227.633566,163.0555);
     vec4 skin = texture2D(portrait, studio / 1254.);
-    vec4 detail = texture2D(expression, talking / size);
-    gl_FragColor = mix(skin, detail, max(eyes, lips * smoothstep(.04,.42,jaw)));
+    float lips = 1. - smoothstep(.82, 1.2, length((p - vec2(555.,780.)) / vec2(135.,61.)));
+    float blend = lips * smoothstep(.04,.42,jaw);
+    if (blink > 0. && p.y < 620.) {
+      // The two lash arcs differ in the closed-eye exposure. Track their
+      // leading edge, keeping a narrow transition over the uncovered iris.
+      bool left = p.x < 530.;
+      vec2 q = p - (left ? vec2(421.,538.) : vec2(641.,525.));
+      float curve = .004*q.x*q.x;
+      float lash = (left ? 26. - .12*q.x : 30. + .058*q.x) - curve;
+      float edge = mix(-15. + 2.*curve, 16. - curve, blink) - .08*q.x;
+      float mask = 1. - smoothstep(.71,1.,length(q/vec2(71.,41.)));
+      blend = mask * smoothstep(0.,.2,blink) * (1. - smoothstep(4.,8.,q.y-edge));
+      detailUV.y = p.y + lash - edge;
+    }
+    vec4 detail = texture2D(expression, detailUV / vec2(1122.,1402.));
+    gl_FragColor = mix(skin, detail, blend);
     #include <colorspace_fragment>
   }
 `
@@ -74,12 +82,14 @@ export async function createCamille(canvas) {
     const [cx,cy] = x < 530 ? [421,538] : [641,525]
     const eye = Math.max(0, 1 - ((x-cx)/45)**2 - ((y-cy)/26)**2)
     const lid = eye * Math.max(-1,Math.min(1,(cy-y)/12))
-    const brow = Math.max(0, 1 - ((x-cx)/92)**2 - ((y-cy+65)/30)**2)
+    const travel = 18*Math.max(0,1-((x-cx)/46)**2-((y-cy+11)/21)**2)
+      - 2*Math.max(0,1-((x-cx)/46)**2-((y-cy-17)/12)**2)
+    const brow = Math.max(0, 1 - ((x-cx)/92)**2 - ((y-cy+65)/30)**2) * smoothstep(cy-y,44,55)
     const corner = Math.max(0,1-((Math.abs(x-555)-96)/78)**2-((y-768)/74)**2)
     const offset = i < 468*7 && y >= 700 ? packetSize : 0
     if (offset) packetSize += 3
     points.push({x:(x-width/2)*scale, y:(height/2-y)*scale, z, h:h/100, dx, dy, dz,
-      lip, offset, eye, lid, brow, corner, cx:cx-width/2})
+      lip, offset, eye, lid, travel, brow, corner, cx:cx-width/2})
     uv.push(x,y)
     articulation.push(x+dx,y+dy)
   }
@@ -88,6 +98,7 @@ export async function createCamille(canvas) {
   shape.setAttribute('position',position)
   shape.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2))
   shape.setAttribute('depth',new THREE.Float32BufferAttribute(points.map(p => 1-p.z/distance),1))
+  shape.setAttribute('lidTravel',new THREE.Float32BufferAttribute(points.map(p => p.travel),1))
   shape.setAttribute('articulation',new THREE.Float32BufferAttribute(articulation,2))
   shape.setIndex(indices)
   scene.add(new THREE.Mesh(shape,skin))
@@ -100,7 +111,8 @@ export async function createCamille(canvas) {
   for (let i=0; i<inner.count; i++) {
     const col = i%17, row = Math.floor(i/17)
     const x = (col-8)*12
-    const y = 764 - .08*x + .00065*x*x + Math.max(0,row-1)*8
+    // Sample inside the mouth, past the red lip at either end of the arch.
+    const y = 764 - .08*x + .00065*x*x + Math.max(5*smoothstep(Math.abs(x),40,72),(row-1)*8)
     cavity.attributes.uv.setXY(i,(554+x)/width,y/height)
   }
   scene.add(mouth)
@@ -138,8 +150,13 @@ export async function createCamille(canvas) {
       if (reduced.matches) smile = surprise = curious = 0
       attention = damp(attention,listening && !speaking ? 1 : 0,3,dt)
       if (gpu && gpu.length !== packetSize) gpu = null
-      jaw = gpu ? gpu[0]/255 : damp(jaw,speaking ? Math.min(1,volume*1.27) : .31*surprise,26,dt)
-      round = damp(round,jaw*(.55-vowel),19,dt)
+      // The brows lead the intake of breath. Speech owns articulation immediately.
+      const silent = !speaking && !gpu
+      const gasp = silent && expression==='surprised'
+        ? surprise*smoothstep(age,.06,.34)*(1-smoothstep(age,.48,.8)) : 0
+      const relaxed = silent ? move*attention*(1-smile)*(1-gasp) : 0
+      jaw = gpu ? gpu[0]/255 : damp(jaw,speaking ? Math.min(1,volume*1.27) : gasp,26,dt)
+      round = damp(round,speaking ? jaw*(.55-vowel) : 0,19,dt)
       const hearing = listening && !speaking && userVoice > .022*8
       if (!thinking || hearing || speaking || resumed) thinkingAt = undefined
       else thinkingAt ??= t
@@ -147,7 +164,9 @@ export async function createCamille(canvas) {
       glance = damp(glance,aside ? 1 : 0,aside ? 9 : 15,dt)
       focus = damp(focus,hearing || resumed ? 1 : 0,hearing ? 7 : 4,dt)
       const elapsed = t-nextBlink, blinkTime = aside ? .26 : .19
-      uniforms.blink.value = elapsed < 0 || reduced.matches ? 0 : sin(PI*Math.min(1,elapsed/blinkTime))**.72
+      // Fast close, brief contact and a slower reopening.
+      const blink = uniforms.blink.value = reduced.matches ? 0 :
+        smoothstep(elapsed,0,blinkTime*.39) * (1-smoothstep(elapsed,blinkTime*.5,blinkTime))
       if (elapsed > blinkTime) nextBlink = t+2.7+Math.random()*3.7
       // A light acknowledgment within a long phrase, a fuller one at a pause.
       if (!listening || speaking || reduced.matches || t-lastVoice > 1) voiced = 0
@@ -181,7 +200,7 @@ export async function createCamille(canvas) {
         move*(.016*sin(.67*t)-.012*attention+posture.z*(1-surprise))+.061*curious-.093*surprise)
       rotation.setFromEuler(angle)
       const lean = move*(attention*18+focus*24-posture.y*1.45)+curious*34+surprise*40
-      const gaze = move*glance*.06*(1-uniforms.blink.value)
+      const gaze = move*glance*.06*(1-blink)
       const lift = move*(3.5*focus+4*emphasis+6*Math.max(0,volume-emphasis))+surprise*17
       function pose(buffer,i,x,y,z,h) {
         pt.set(x,y,z).sub(pivot).applyQuaternion(rotation).add(pivot)
@@ -197,26 +216,42 @@ export async function createCamille(canvas) {
           z+h*(pt.z-z)+torso*lean)
       }
       for (let i=0;i<points.length;i++) {
-        const {x,y,z,h,dx,dy,dz,lip,offset:k,eye,lid,brow,corner,cx} = points[i]
+        const {x,y,z,h,dx,dy,dz,lip,offset:k,eye,lid,travel,brow,corner,cx} = points[i]
         const grin = smile*corner
-        if (gpu && k) pose(position,i,x+(gpu[k]-128)/2,y+(gpu[k+1]-128)/2,z+(gpu[k+2]-128)/2,h)
-        else if (eye) pose(position,i,x+eye*gaze*(z+52),y+lid*(6*surprise-2*smile),z-eye*gaze*(x-cx),h)
+        if (eye || travel) {
+          const drop = travel*blink
+          pose(position,i,x+eye*gaze*(z+52),y+lid*(6*surprise-2*smile)*(1-blink)-drop,
+            z-eye*gaze*(x-cx)+drop*.45*(1-blink),h)
+        }
         else if (brow) pose(position,i,x,y+brow*(lift+(x<0 ? 12 : 4)*curious),z,h)
-        else pose(position,i,x+jaw*dx-.57*round*lip*x+Math.sign(x)*6*grin,y-jaw*dy+14*grin,z+jaw*dz+28*round*lip-4*grin,h)
+        else {
+          const packed = gpu && k
+          const ax = packed ? (gpu[k]-128)/2 : jaw*dx-.57*round*lip*x
+          const ay = packed ? (gpu[k+1]-128)/2 : -jaw*dy
+          const az = packed ? (gpu[k+2]-128)/2 : jaw*dz+28*round*lip
+          // Purse toward the centre, rolling the upper lip over the incisors.
+          const purse = gasp*(.44*lip+.09*corner)
+          const drop = 7*relaxed*corner+gasp*(11*corner+lip*(15-.25*Math.max(0,dy)))
+          pose(position,i,x+ax+Math.sign(x)*6*grin-(x+6)*purse,
+            y+ay+14*grin-drop,z+az-4*grin+28*purse,h)
+        }
       }
       position.needsUpdate = true
       mouth.visible = jaw>.002
       if (mouth.visible) {
+        mouth.material.color.setScalar(1-.78*gasp)
         for (let i=0;i<inner.count;i++) {
           const x = (i%17-8)*12, row = Math.floor(i/17)
           const z = -9-.006*x*x-(row>3 ? 22 : 0)
-          const y = 775-.08*x-jaw*11+(row-1)*10-Math.max(0,row-3)*(1-jaw)*4
+          // Extend the backing behind raised corners without moving the teeth.
+          const y = 775-.08*x-jaw*11+(row-1)*10-Math.max(0,row-3)*(1-jaw)*4-(row===0 ? 22 : 0)
           pose(inner,i,(x-6)*(1-z/distance),(height/2-y)*(1-z/distance),z,1)
         }
         inner.needsUpdate = true
       }
       hand.update({cue,now,move,mode})
       renderer.render(scene,camera)
+      return !!gpu
     },
     dispose() {
       resize.disconnect()

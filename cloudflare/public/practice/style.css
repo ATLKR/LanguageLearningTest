@@ -166,6 +166,11 @@ footer p { margin-top: 8px; line-height: 1.75 }
 #diagnostics div { display: flex; align-items: center; gap: 12px; justify-content: space-between; color: var(--ink) }
 #refreshStatus { flex: none; padding-inline: 14px }
 #connectionEvents { overflow: auto; max-height: 14em; white-space: pre-line; font-variant-numeric: tabular-nums }
+#quality { min-width: 0; margin-top: 18px }
+#sample { width: 100%; height: auto; margin-top: 8px; padding: 8px 0 }
+#check { margin-top: 10px }
+#qualityResult { white-space: pre-line; overflow-wrap: anywhere; color: var(--ink) }
+main:has(#practice:not([hidden])) #quality { display: none }
 main:has(#preview[open]):has(#practice[hidden]) .panel { display: none }
 main:has(#preview[open]):has(#practice[hidden]) .studio { grid-template-columns: 1fr; margin-block: 12px }
 #gestures { display: grid; grid-template-columns: repeat(auto-fit,minmax(78px,1fr)); gap: 6px; color: var(--ink) }

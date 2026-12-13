@@ -32,3 +32,46 @@ test('the studio camera sees the requested finger count and a continuous wrist b
   hand.dispose()
   assert.equal(scene.children.length,0)
 })
+
+test('gestures stay in the portrait crop through the rise, wrist turns and descent', () => {
+  const scene = new THREE.Scene(), hand = createHand(scene)
+  const camera = new THREE.PerspectiveCamera(360/Math.PI*Math.atan(1610/4500),.8,100,7000)
+  camera.position.set(-35,78,2250)
+  camera.updateMatrixWorld()
+  const p = new THREE.Vector3()
+  for (const gesture of ['wave','one','two','three','open_palm','thumbs_up']) for (let now=0;now<3200;now+=40) {
+    hand.update({cue:{gesture,at:0}, now, move:1})
+    scene.updateMatrixWorld()
+    const mesh = scene.children[0]
+    const vertices = mesh.geometry.attributes.position
+    for (let i=0; i<vertices.count; i++) {
+      p.fromBufferAttribute(vertices,i).applyMatrix4(mesh.matrixWorld).project(camera)
+      if (p.y >= -1) assert.ok(p.x > -.98 && p.x < -.18, gesture+' outside its side of the frame at ' + now)
+    }
+  }
+  hand.dispose()
+})
+
+test('no open edges at the finger tips and the four curled fingers stack below a raised thumb', () => {
+  const scene = new THREE.Scene(), hand = createHand(scene)
+  hand.update({cue:{gesture:'thumbs_up',at:0},now:1000,move:0})
+  scene.updateMatrixWorld()
+  const mesh = scene.children[0]
+  const {index,attributes:{pad,position}} = mesh.geometry
+  const borders = new Set()
+  for (let i=0; i<index.count; i++) {
+    const a = index.getX(i), b = index.getX(i%3===2 ? i-2 : i+1)
+    if (!borders.delete(b*position.count+a)) borders.add(a*position.count+b)
+  }
+  assert.equal(borders.size,0)
+  // The index through little finger tips form a vertical stack. The thumb
+  // projects well above it, distinct from raising an index finger.
+  const heights = []
+  for (let i=0; i<pad.count; i++) if (pad.getY(i)===1 && pad.getY(i-1)!==1) {
+    heights.push(new THREE.Vector3().fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld).y)
+  }
+  assert.equal(heights.length,5)
+  assert.ok(heights[4]>heights[0]+130)
+  for (let i=1;i<4;i++) assert.ok(heights[i-1]>heights[i]+35)
+  hand.dispose()
+})

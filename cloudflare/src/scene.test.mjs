@@ -9,6 +9,7 @@ const mock = `
     setPixelRatio() {}
     render(scene) {
       globalThis.face = scene.children[0].geometry.attributes.position
+      globalThis.arch = scene.children[1].geometry.attributes.position
       globalThis.handVisible = !!scene.children[2]?.visible
     }
   }`
@@ -34,6 +35,9 @@ async function pose(input, reduced = false, until = 800) {
     face.getY(159)-face.getY(145), face.getY(13)-face.getY(14), face.getX(520), face.getX(543)]
 }
 const rest = await pose({})
+const blink = await pose({}, false, 2480)
+assert.ok(blink[5] > 0 && blink[5] < rest[5]/2)
+assert.equal((await pose({}, true, 2480))[5], (await pose({}, true))[5])
 assert.ok((await pose({thinking:true}))[0] > rest[0])
 const hearing = await pose({userVoice:.4})
 assert.ok(hearing[1] > rest[1])
@@ -45,10 +49,35 @@ assert.ok((await pose({userVoice:.4}, false, 1800))[3] < (await pose({}, false, 
 assert.deepEqual(await pose({thinking:true}, true), await pose({}, true))
 assert.deepEqual(await pose({userVoice:.4}, true), await pose({}, true))
 const cue = expression => ({ cue:{ expression, gesture:'none', at:0 } })
-const surprise = await pose(cue('surprised'), false, 400)
+const onset = await pose(cue('surprised'), false, 40)
+const neutral = await pose({}, false, 40)
+assert.ok(onset[1]>neutral[1] && Math.abs(onset[6]-neutral[6])<1) // brows lead
 const before = await pose({}, false, 400)
+const surprise = await pose(cue('surprised'), false, 400)
 assert.ok(surprise[1]>before[1] && surprise[5]>before[5] && surprise[6]>before[6])
+// At peak, the upper lip covers the arch and the aperture rounds out.
+assert.ok(face.getY(13)<arch.getY(42) && face.getX(415)-face.getX(191)<3*surprise[6])
+assert.deepEqual(await pose(cue('surprised'), true), await pose({}, true))
 assert.ok((await pose(cue('smile')))[4] > rest[4])
+// A neutral CUDA packet still permits expression at the corners of the lips.
+const gpu = new Uint8Array(523).fill(128)
+gpu[0] = 0
+const talking = await pose({pose:gpu, ...cue('smile')})
+assert.ok(talking[4] > rest[4])
+assert.equal(talking[6], rest[6])
+const closed = await pose({speaking:true, pose:gpu, ...cue('surprised')}, false, 400)
+assert.ok(Math.abs(closed[6]) < 1)
+let time = 100
+globalThis.performance = { now:() => time }
+const scene = await createCamille({clientHeight:480})
+const voice = {speaking:true,volume:.4,vowel:.4,pose:gpu}
+assert.equal(scene.update(voice), true)
+assert.equal(scene.update(voice), undefined)
+time += 40
+assert.equal(scene.update({...voice,pose:gpu.subarray(1)}), false)
+// A raised, open corner must still have a recessed surface behind it.
+await pose({speaking:true,volume:.3,...cue('smile')})
+assert.ok(arch.getY(15) > face.getY(415) && arch.getZ(15) < face.getZ(415))
 assert.ok((await pose(cue('nod'), false, 160))[3] < (await pose({}, false, 160))[3])
 assert.deepEqual(await pose(cue('curious'), true), await pose({}, true))
 await pose({cue:{expression:'smile',gesture:'wave',at:0}})

@@ -486,3 +486,123 @@ for (provider.value of ["gemini", "openai"]) {
   assert.equal(ws.sent.indexOf(provider.value === "openai" ? "speech" : "interrupt"),8);
   ui.finish.onclick();
 }
+
+// A paid check is a single foreground turn. A file selection alone cannot send anything.
+const wav = Buffer.alloc(44 + 4 * 1280);
+wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+wav.writeUInt32LE(16,16); wav.writeUInt16LE(1,20); wav.writeUInt16LE(1,22);
+wav.writeUInt32LE(16000,24); wav.writeUInt32LE(32000,28); wav.writeUInt16LE(2,32);
+wav.writeUInt16LE(16,34); wav.write("data",36); wav.writeUInt32LE(wav.length - 44,40);
+wav.fill(16,44);
+const sample = {size:wav.length, arrayBuffer:async () => wav.buffer};
+const select = (file = sample) => {
+  ui.diagnostics.open = true;
+  ui.sample.files = [file];
+  ui.sample.onchange();
+};
+let packet, limit, captures = 0;
+browser.navigator.mediaDevices.getUserMedia = () => { captures++; throw Error(); };
+browser.setInterval = (cb, ms) => { if (ms === 40) packet = cb; return 1; };
+browser.setTimeout = (cb, ms) => { if (ms === 45000) limit = cb; return 1; };
+canvas.getContext = () => ({fillRect:noop, arc:noop, fill:noop});
+const previousSocket = ws;
+provider.disabled = false;
+ui.gpu.disabled = false;
+ui.gpu.checked = true;
+ui.balance.checked = false;
+select();
+await ui.check.onclick();
+assert.equal(ws,previousSocket);
+ui.balance.checked = true;
+select({size:2, arrayBuffer:async () => new ArrayBuffer(2)});
+await ui.check.onclick();
+assert.match(ui.qualityResult.textContent, /WAV/);
+assert.equal(ws,previousSocket);
+vm.runInContext("scene.update = state => state.pose?.[0] === 98", browser);
+for (provider.value of ["gemini","openai"]) {
+  ui.balance.checked = true;
+  const before = ws;
+  select();
+  assert.equal(ws,before);
+  await ui.check.onclick();
+  assert.equal(ws.url.searchParams.get("gpu"),"1");
+  assert.equal(ws.url.searchParams.get("provider"),provider.value);
+  assert.equal(ws.url.searchParams.has("room"),false);
+  assert.equal(storage.size,0);
+  ws.emit("ready",{gpu:true, rate:16000});
+  await ui.talk.onclick();
+  await ui.camera.onclick();
+  assert.equal(ui.talk.disabled,true);
+  assert.equal(ui.camera.disabled,true);
+  // A completed greeting is not the answer, even when there is no interrupt event.
+  ws.emit("cue",{gesture:"two"});
+  ws.emit("caption",{role:"tutor", text:"Salut"});
+  ws.emit("audio",{...audio,id:7});
+  ws.emit("frames",{id:7,fps:25,frames:[btoa("b")]});
+  ctx.currentTime = played.at(-1).at;
+  frame();
+  ws.emit("end");
+  played.at(-1).onended();
+  if (provider.value === "gemini") ws.emit("interrupt");
+  for (let i=0; i<42; i++) {
+    ctx.currentTime += .04;
+    packet();
+    if (i===3) assert.equal(ui.tutor.textContent,"");
+    if (i===26 && provider.value === "openai") {
+      // An interrupted reply after the prompt must also lose its completed chunks.
+      ws.emit("cue",{gesture:"three"});
+      ws.emit("caption",{role:"tutor",text:"Pardon"});
+      ws.emit("audio",{...audio,id:8});
+      played.at(-1).onended();
+      ws.emit("interrupt");
+    }
+  }
+  assert.deepEqual(ws.sent.slice(0,4),["start","camera","video","pcm"]);
+  assert.equal(ws.sent.filter(t => t === "pcm").length,40);
+  assert.equal(ws.sent.includes("pause"),provider.value === "openai");
+  assert.equal(ws.sent.at(-1),"end");
+  ws.emit("cue",{gesture:"wave"});
+  ws.emit("caption",{role:"tutor",text:"Bonjour"});
+  ws.emit("audio",{...audio,id:1});
+  const answer = played.at(-1);
+  ctx.currentTime = answer.at + .14;
+  ws.emit("frames",{id:1,fps:25,frames:[btoa("a"),btoa("b")]});
+  frame(); frame();
+  ws.emit("end");
+  assert.equal(ui.qualityResult.textContent,"");
+  answer.onended();
+  assert.match(ui.qualityResult.textContent,/보낸 도형 .*(원|정사각형).*Bonjour.*wave.*0\.60초.*예약 1740ms.*고유 프레임 1.*수신 2.*지연 1/s);
+  assert.doesNotMatch(ui.qualityResult.textContent,/Salut|Pardon|two|three/);
+  assert.equal(ws.sent.at(-1),"stop");
+  visible(false);
+  assert.equal(ui.qualityResult.textContent,"");
+  visible(true);
+}
+for (const shutdown of [() => visible(false), () => limit(), () => ws.onclose()]) {
+  ui.balance.checked = true;
+  select();
+  await ui.check.onclick();
+  const before = ws;
+  ws.emit("ready",{gpu:true, rate:16000});
+  shutdown();
+  packet();
+  visible(true);
+  assert.equal(ws,before);
+  assert.equal(ws.sent.at(-1),"stop");
+  assert.equal(storage.size,0);
+}
+ui.gpu.checked = false;
+wav.fill(0,44);
+select();
+await ui.check.onclick();
+ws.emit("ready",{gpu:false, rate:16000});
+ws.emit("cue",{gesture:"wave"});
+ws.emit("caption",{role:"tutor",text:"Salut"});
+ws.emit("audio",audio);
+ws.emit("end");
+played.at(-1).onended();
+for (let i=0; i<40; i++) packet();
+assert.match(ui.qualityResult.textContent,/감지하지 못해/);
+assert.doesNotMatch(ui.qualityResult.textContent,/Salut|wave|마쳤어요/);
+assert.equal(ws.sent.at(-1),"stop");
+assert.equal(captures,0);
