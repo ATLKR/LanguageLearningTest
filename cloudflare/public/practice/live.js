@@ -194,8 +194,15 @@ function stop(message, replaced = false) {
     q.pcm = q.image = null
     const lines = [message]
     if (q.lastVoice != null) {
+      const expressions = [...q.expressions].map(([name, at]) => {
+        if (!q.first) return name
+        const ms = Math.round(at - q.first.arrival)
+        const when = ms === 0 ? '동시' : Math.abs(ms) + 'ms ' + (ms < 0 ? '전' : '후')
+        return name + ' (첫 답변 음성 수신 ' + when + ')'
+      })
       lines.push((s.provider === 'openai' ? 'Astra + GPT-Live' : 'Gemini 4 Live') + ' · 보낸 도형 ' + q.shape,
         '답변 자막 · ' + ($('tutor').textContent || '없음'), '동작 신호 · ' + ([...q.gestures].join(', ') || '없음'),
+        '표정 신호 · ' + (expressions.join(', ') || '없음'),
         '재생 완료 분량 ' + q.played.toFixed(2) + '초')
       if (q.first) {
         const {arrival, scheduled, drift} = q.first
@@ -462,6 +469,7 @@ function interrupt(s) {
     s.check.played = s.timedFrames = s.lateFrames = 0
     s.check.frames = frameStats()
     s.check.gestures.clear()
+    s.check.expressions.clear()
   }
   $('user').textContent = $('tutor').textContent = ''
   pinned = true
@@ -541,7 +549,7 @@ function micPacket(s, data) {
   const q = s.check
   if (q && speech && (bargeIn || (!overlap && (s.voiced >= 3 || (q.lastVoice != null && q.pause == null && !q.played))))) {
     // Discard a completed greeting or backchannel. Active playback follows normal barge-in.
-    if (!overlap && (q.lastVoice == null || q.played || s.cue || s.pendingCue || $('tutor').textContent)) interrupt(s)
+    if (!overlap && (q.lastVoice == null || q.played || q.expressions.size || s.cue || s.pendingCue || $('tutor').textContent)) interrupt(s)
     q.lastVoice = s.voiceAt
     q.audioAt = now
     q.pause = null
@@ -867,7 +875,12 @@ function receive(s, msg) {
       if (s.provider === 'openai' && !msg.withAudio && msg.gesture === 'none' && (!s.thinking || s.recording)) break
       if (!s.skipTurn && now >= s.quietUntil) {
         const cue = {expression:msg.expression, gesture:msg.gesture}
-        if (msg.gesture && msg.gesture !== 'none') s.check?.gestures.add(msg.gesture)
+        if (s.check) {
+          if (['wave','one','two','three','open_palm','thumbs_up'].includes(msg.gesture)) s.check.gestures.add(msg.gesture)
+          // First accepted signal per expression, not a measurement of rendered motion.
+          if (['smile','amused','sympathetic','surprised','curious','nod'].includes(msg.expression) &&
+              !s.check.expressions.has(msg.expression)) s.check.expressions.set(msg.expression, performance.now())
+        }
         if (msg.withAudio && s.provider === 'openai') s.pendingCue = cue
         else {
           s.cue = {...cue, at:performance.now()}
@@ -1199,7 +1212,7 @@ async function start(saved, file) {
   const s = active = {
     provider:saved?.provider || choice().value, room, noiseWindow:[],
     attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started,
-    gpu, check:file ? {gpu, makeClip, gestures:new Set(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
+    gpu, check:file ? {gpu, makeClip, gestures:new Set(), expressions:new Map(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
     muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
     timedFrames:0, lateFrames:0, level:0,
     next:0, input:0, output:0, noise:.003, overlap:[], quietUntil:0, silent:!!file || (saved?.silent ?? $('startMuted').checked)

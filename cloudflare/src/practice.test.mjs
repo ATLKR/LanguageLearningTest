@@ -711,7 +711,7 @@ for (provider.value of ["gemini","openai"]) {
   assert.equal(ui.talk.disabled,true);
   assert.equal(ui.camera.disabled,true);
   // A completed greeting is not the answer, even when there is no interrupt event.
-  ws.emit("cue",{gesture:"two"});
+  ws.emit("cue",{gesture:"two", expression:"nod"});
   ws.emit("caption",{role:"tutor", text:"Salut"});
   ws.emit("audio",{...audio,id:7});
   ws.emit("frames",{id:7,fps:25,frames:[btoa("b")]});
@@ -727,7 +727,7 @@ for (provider.value of ["gemini","openai"]) {
     if (i===3) assert.equal(ui.tutor.textContent,"");
     if (i===26 && provider.value === "openai") {
       // An interrupted reply after the prompt must also lose its completed chunks.
-      ws.emit("cue",{gesture:"three"});
+      ws.emit("cue",{gesture:"three", expression:"curious"});
       ws.emit("caption",{role:"tutor",text:"Pardon"});
       ws.emit("audio",{data:btoa("\xff\x7f"),id:8});
       played.at(-1).onended();
@@ -738,6 +738,13 @@ for (provider.value of ["gemini","openai"]) {
   assert.equal(ws.sent.filter(t => t === "pcm").length,40);
   assert.equal(ws.sent.includes("pause"),provider.value === "openai");
   assert.equal(ws.sent.at(-1),"end");
+  if (gpt) {
+    ws.emit("cue",{gesture:"none",expression:"sympathetic"}); // stale before thinking
+    ws.emit("thinking",{active:true});
+  }
+  ws.emit("cue",{gesture:"none",expression:"neutral"});
+  ws.emit("cue",{gesture:"unexpected",expression:"unexpected"});
+  ws.emit("cue",{gesture:"none",expression:"smile"});
   ws.emit("caption",{role:"tutor",text:"Bon"});
   ws.emit("cue",{gesture:"wave"});
   if (provider.value === "gemini") ws.emit("caption",{role:"user",text:"Salut"});
@@ -745,6 +752,7 @@ for (provider.value of ["gemini","openai"]) {
   // A slow audio clock must not hide a long wait. A frozen one can also
   // queue a quiet packet before the first audible syllable.
   elapsed += gpt ? 5921 : 80;
+  ws.emit("cue",{gesture:"none",expression:"smile"});
   if (gpt) ctx.currentTime += 3.421;
   else ws.emit("audio",{data:btoa("\x8c\0".repeat(1920)),id:0});
   const leading = gpt ? null : played.at(-1);
@@ -766,7 +774,9 @@ for (provider.value of ["gemini","openai"]) {
   assert.match(ui.qualityResult.textContent, gpt
     ? /마지막 음성 감지 → 첫 답변 음성 수신 7441ms · 재생 시작 예상 7661ms.*960ms 후 발화 멈춤 신호 전송 · 전송 6481ms 후 수신 · 재생 대기 220ms.*오디오 시계 2500ms 느림/s
     : /마지막 음성 감지 → 첫 답변 음성 수신 1600ms · 재생 시작 예상 1950ms.*1440ms 후 입력 종료 신호 전송 · 전송 160ms 후 수신 · 재생 대기 350ms.*오디오 시계 1600ms 느림/s);
-  assert.doesNotMatch(ui.qualityResult.textContent,/Salut|Pardon|two|three/);
+  assert.equal(ui.qualityResult.textContent.split("\n").find(line => line.startsWith("표정 신호")),
+    "표정 신호 · smile (첫 답변 음성 수신 " + (gpt ? 5921 : 80) + "ms 전)");
+  assert.doesNotMatch(ui.qualityResult.textContent,/Salut|Pardon|two|three|unexpected|sympathetic|nod|curious|neutral/);
   assert.equal(ws.sent.at(-1),"stop");
   const url = ui.saveReply.href;
   assert.equal(ui.replyAudio.src,url);
@@ -803,10 +813,12 @@ for (let i=0; i<40; i++) {
     ws.emit("audio",{data:btoa("\xff\x7f".repeat(2400))});
     ws.emit("end");
   }
+  if (i===25) ws.emit("cue",{gesture:"none",expression:"amused"});
   if (i===27) played.at(-1).onended();
 }
 assert.match(ui.qualityResult.textContent,/첫 답변 음성 수신 800ms · 재생 시작 예상 860ms.*1440ms 후 입력 종료 신호 전송 · 전송 640ms 전 수신 · 재생 대기 60ms/s);
 assert.doesNotMatch(ui.qualityResult.textContent,/오디오 시계/);
+assert.match(ui.qualityResult.textContent,/표정 신호 · amused \(첫 답변 음성 수신 80ms 후\)/);
 provider.value = "openai";
 ui.gpu.checked = true;
 browser.performance = performance;
@@ -1018,10 +1030,18 @@ for (const extra of [0,1]) {
 }
 provider.value = "openai";
 // A paid one-shot check cannot wait for another learner turn after a failed response.
-select();
+// An early reaction before the learner resumes must not survive as evidence.
+const resumed = Buffer.concat([wav,Buffer.alloc(24 * 1280),wav.subarray(44)]);
+resumed.writeUInt32LE(resumed.length - 8,4);
+resumed.writeUInt32LE(resumed.length - 44,40);
+select({size:resumed.length,arrayBuffer:async () => resumed.buffer});
 await ui.check.onclick();
 const failedCheck = ws;
 ws.emit("ready",{gpu:false, rate:16000});
+for (let i=0; i<28; i++) packet();
+assert.equal(ws.sent.at(-1),"pause");
+ws.emit("thinking",{active:true});
+ws.emit("cue",{gesture:"none",expression:"smile"});
 for (let i=0; i<40; i++) packet();
 ws.emit("status",{message:"음성 연결 중"});
 assert.equal(ws.sent.at(-1),"end");
@@ -1036,6 +1056,7 @@ packet();
 assert.equal(ws,failedCheck);
 assert.equal(ws.sent.filter(t => t==="stop").length,1);
 assert.match(ui.qualityResult.textContent,/^점검 실패 · Astra 응답을 받지 못했어요\./);
+assert.match(ui.qualityResult.textContent,/표정 신호 · 없음/);
 assert.equal(ui.saveReply.href,undefined);
 assert.doesNotMatch(ui.qualityResult.textContent,/재생 예약|제한 시간|마쳤어요/);
 // Only a one-shot, explicitly opted-in synthetic answer may be recorded.
