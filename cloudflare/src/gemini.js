@@ -31,12 +31,16 @@ export function handleTools(event, send, emit, setMode) {
     const canceled = event.toolCallCancellation?.ids;
     const seen = new Set(Array.isArray(canceled) ? canceled : []);
     const functionResponses = [];
+    let shown = false;
     for (const call of calls) {
       const { id, name, args } = call ?? {};
       if (typeof id !== "string" || !id || seen.has(id)) continue;
       seen.add(id);
-      const cue = name === "show_cue" && args && Object.keys(args).length === 2 && avatarCue(args);
-      if (cue) emit(cue);
+      const cue = !shown && name === "show_cue" && args && Object.keys(args).length === 2 && avatarCue(args);
+      if (cue) {
+        shown = true;
+        emit(cue);
+      }
       const valid = cue || name === "set_mode" && typeof args?.mode === "string" &&
         Object.keys(args).length === 1 && setMode(args.mode);
       const response = valid ? { result: "ok" } : { error: "Unsupported function or invalid arguments" };

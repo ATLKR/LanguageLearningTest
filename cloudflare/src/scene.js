@@ -232,7 +232,7 @@ export async function createCamille(canvas) {
   let shiftAt = 0, phrase = 0, neck = 0
   let last = 0, nextBlink = 2.4, nodAt = -4, voiced = 0, lastVoice = -4
   let focus = 0, glance = 0, thinkingAt, nodSize = 0
-  let smile = 0, surprise = 0, curious = 0
+  let smile = 0, surprise = 0, curious = 0, sympathy = 0
   let jaw = 0, round = 0, attention = 0, emphasis = 0, move = 1
   const start = performance.now()
   return {
@@ -248,10 +248,17 @@ export async function createCamille(canvas) {
       move = reduced.matches ? 0 : damp(move,mode==='calm' ? .22 : 1,5,dt)
       const age = (now-cue?.at)/1000
       const expression = age>=0 && age<1.2 ? cue.expression : 'neutral'
-      smile = damp(smile,expression==='smile' ? move : 0,6,dt)
+      // A single eye and cheek squeeze settles into a smile. Keep the jaw
+      // free for speech even if the cue arrives well before the first word.
+      const strength = mode==='calm' ? Math.min(move,.22) : move
+      const amused = expression==='amused' && mode!=='calm'
+        ? move*smoothstep(age,.06,.3)*(1-smoothstep(age,.42,.84)) : 0
+      const smiling = expression==='smile' ? move : expression==='amused' ? strength : 0
+      smile = damp(smile,smiling,expression==='sympathetic' ? 16 : 6,dt)
+      sympathy = damp(sympathy,expression==='sympathetic' ? strength : 0,expression==='sympathetic' ? 6 : 4,dt)
       surprise = damp(surprise,expression==='surprised' && age<.72 ? move : 0,10,dt)
       curious = damp(curious,expression==='curious' ? move : 0,6,dt)
-      if (reduced.matches) smile = surprise = curious = 0
+      if (reduced.matches) smile = surprise = curious = sympathy = 0
       attention = damp(attention,listening && !speaking ? 1 : 0,3,dt)
       // Audio may already be scheduled when the cue starts. Keep the facial
       // reaction through speech, but let phonemes own the jaw and lip contour.
@@ -316,9 +323,9 @@ export async function createCamille(canvas) {
       const rise = move*(posture.y-44*pitch+18*emphasis)
       const intent = detail*attention*focus*(1-smile)*(1-surprise)
       const turn = detail*(.045*focus-.03*smile-.034*surprise)
-      angle.set(move*(.012*sin(t*.83)+pitch+.012*emphasis+.015*glance)-.018*surprise-.022*reaction,
+      angle.set(move*(.012*sin(t*.83)+pitch+.012*emphasis+.015*glance)-.018*surprise-.022*reaction+.012*sympathy-.018*amused,
         move*((1-.7*focus)*(.024*sin(t*.58)+.009*sin(1.21*t))-.014*emphasis+.025*glance)+turn,
-        move*(.016*sin(.67*t)-.012*attention+posture.z*(1-surprise))+.061*curious-.093*surprise-.047*reaction)
+        move*(.016*sin(.67*t)-.012*attention+posture.z*(1-surprise-.4*sympathy))+.061*curious-.093*surprise-.047*reaction-.026*sympathy)
       rotation.setFromEuler(angle)
       const lean = move*(attention*18+focus*24-posture.y*1.45)+curious*34+surprise*40
       // Measure the accent against the slower phrase level. The neck leads
@@ -331,8 +338,10 @@ export async function createCamille(canvas) {
       const arc = Math.max(limit,detail*neck)*(1-smoothstep(pitch,0,.055))
       const twist = sin(arc), recede = Math.cos(arc)-1
       const gaze = (move*glance*.06-turn-.55*arc)*(1-blink)
-      const squint = 2*smile+detail*smile+1.4*intent
-      const release = reaction-gasp+.5*intent-.55*detail*smile
+      const squint = 2*smile+detail*smile+1.4*intent+2*amused
+      const release = reaction-gasp+.5*intent-.55*detail*smile-.32*amused+.45*sympathy
+      // The open-mouth exposure has naturally raised corners.
+      const relaxCorners = Math.max((7+5*intent)*relaxed,(12+4*jaw)*sympathy)
       const lift = move*(3.5*focus+4*emphasis+6*Math.max(0,volume-emphasis))+surprise*17
       function pose(buffer,i,x,y,z,h) {
         pt.set(x,y,z).sub(pivot)
@@ -362,7 +371,10 @@ export async function createCamille(canvas) {
           pose(position,i,x+eye*gaze*(z+52),y+(6*open*surprise-lid*squint)*(1-blink)-drop,
             z-eye*gaze*(x-cx)+drop*.45*(1-blink),h)
         }
-        else if (brow) pose(position,i,x,y+brow*(lift+(x<0 ? 12 : 4)*curious),z,h)
+        else if (brow) {
+          const innerBrow = 1-smoothstep(Math.abs(x+30),55,145)
+          pose(position,i,x,y+brow*(lift+(x<0 ? 12 : 4)*curious+12*innerBrow*sympathy),z,h)
+        }
         else {
           const packed = gpu && k
           const ax = packed ? (gpu[k]-128)/2 : jaw*dx-.57*round*lip*x
@@ -371,7 +383,7 @@ export async function createCamille(canvas) {
           // Purse toward the centre, rolling the upper lip over the incisors.
           const purse = gasp*(.44*lip+.09*corner)
           const loosen = gasp*cheek+release*upperCheek
-          const drop = (7+5*intent)*relaxed*corner+gasp*(11*corner+lip*(15-.25*Math.max(0,dy))+chin)+9*loosen
+          const drop = relaxCorners*corner+gasp*(11*corner+lip*(15-.25*Math.max(0,dy))+chin)+9*loosen
           pose(position,i,x+ax+Math.sign(x)*(6*grin-5*loosen)-(x+6)*purse,
             y+ay+14*grin-drop,z+az-4*grin+28*purse,h)
         }

@@ -1,5 +1,5 @@
 import { upgrade } from "./socket.js";
-import { teacher, modes } from "./teacher.js";
+import { teacher, modes, reactions } from "./teacher.js";
 import { AstraError, understand } from "./astra.js";
 import { tools, handleTools } from "./gemini.js";
 
@@ -89,7 +89,10 @@ export async function openVoice(env, provider, emit, continuous = false, attache
         emit({ type: "status", failedTurn: true, message: "긴 답변은 자막으로 확인하세요." });
         return emit({ type: "end" });
       }
-      pendingCue = result.cue;
+      // React once to the completed learner turn. Keep gestures synchronized to speech.
+      if (result.cue?.gesture === "none" && reactions.includes(result.cue.expression) && result.transcript.trim()) {
+        emit(result.cue);
+      } else pendingCue = result.cue;
       reading = {
         pausedAt, sentAt: Date.now(), bytes: 0, chars: 0, pending: [],
         anotherPhrase: /[.!?…。！？]\s+\S/u.test(result.speech),

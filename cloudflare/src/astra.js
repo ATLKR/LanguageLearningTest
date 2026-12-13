@@ -122,7 +122,8 @@ export async function understand({ key, instructions, history, audio, frames, mo
     const args = JSON.parse(calls[0].arguments);
     const { mode: selected, transcript, speech } = args;
     const cue = avatarCue(args);
-    if (!cue || !modes.includes(selected) || typeof transcript !== "string" || transcript.length > 6000 ||
+    if (!cue || Object.keys(args).length !== teach.parameters.required.length || !modes.includes(selected) ||
+        typeof transcript !== "string" || transcript.length > 6000 ||
         typeof speech !== "string" || !speech.trim() || speech.length > 800 || /[<>]/.test(speech)) throw Error();
     const links = linksFor(body.output);
     record("completed");

@@ -82,6 +82,7 @@ test("malformed or ambiguous results fail closed and the app never echoes provid
   const fetch = t.mock.method(globalThis, "fetch");
   for (const output of [[], [call, call], [{ ...call, arguments: "{" }], [{ ...call, name: "other" }], [{ ...call, status: "incomplete" }],
     [{ ...call, arguments: JSON.stringify({ ...action, mode: "other" }) }],
+    [{ ...call, arguments: JSON.stringify({ ...action, expression: "amused", withAudio: true }) }],
     [{ ...call, arguments: JSON.stringify({ ...action, gesture: "upload" }) }]]) {
     fetch.mock.mockImplementation(async () => Response.json({ status: "completed", output }));
     await assert.rejects(understand(turn), /Astra/);

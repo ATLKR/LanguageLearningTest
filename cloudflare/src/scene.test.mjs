@@ -178,6 +178,26 @@ function packet(jaw, round) {
   }
   return new Uint8ClampedArray(values)
 }
+// An expression may precede the audio. It cannot open the mouth on its
+// own or replace a vowel once the first GPU packet arrives.
+for (const [at,lead] of [[400,0],[400,650],[1120,1084]]) {
+  async function reaction(expression, mode) {
+    const p = await pose(ms => ({...cue(expression),mode,
+      ...(ms>=lead ? {speaking:true,volume:.4,pose:packet(.6,.05)} : {})}),false,at)
+    assert.equal(mouthVisible,at>=lead)
+    const mean = (a,b) => (face.getY(a)+face.getY(b))/2
+    return {corners:mean(61,291)-mean(13,14),brows:mean(107,336)-mean(105,334),eyes:p[5],gap:p[6]}
+  }
+  const plain = await reaction('neutral'), warm = await reaction('smile')
+  const amused = await reaction('amused'), soft = await reaction('sympathetic')
+  assert.ok(soft.corners<plain.corners-3 && soft.brows>plain.brows+3)
+  assert.ok(amused.corners>plain.corners+6)
+  if (at===400) assert.ok(amused.eyes<warm.eyes-1)
+  for (const p of [amused,soft]) assert.ok(Math.abs(plain.gap-p.gap)<1)
+  assert.ok((await reaction('sympathetic','calm')).brows<soft.brows)
+  assert.deepEqual(await reaction('unknown'),plain)
+}
+for (const name of ['amused','sympathetic']) assert.deepEqual(await pose(cue(name),true),await pose({},true))
 const rounded = {speaking:true,pose:packet(.35,.8)}
 await pose({})
 assert.ok(material.neutral.value>.95)

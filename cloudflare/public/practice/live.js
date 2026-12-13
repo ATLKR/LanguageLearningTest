@@ -529,6 +529,7 @@ function micPacket(s, data) {
   if (s.provider === 'openai') {
     if (!s.recording && (bargeIn || (!s.ducked && s.voiced >= 3))) {
       s.recording = true
+      if (!overlap && s.cue?.gesture === 'none') s.cue = null
       send(s, 'speech')
     }
     if (s.recording && s.silence >= (s.mode === 'calm' ? 35 : s.mode === 'immersion' ? 16 : 24)) {
@@ -862,6 +863,8 @@ function receive(s, msg) {
   const now = s.ctx.currentTime
   switch (msg.type) {
     case 'cue':
+      // An early Astra reaction may still be in flight after a cut or a new utterance.
+      if (s.provider === 'openai' && !msg.withAudio && msg.gesture === 'none' && (!s.thinking || s.recording)) break
       if (!s.skipTurn && now >= s.quietUntil) {
         const cue = {expression:msg.expression, gesture:msg.gesture}
         if (msg.gesture && msg.gesture !== 'none') s.check?.gestures.add(msg.gesture)

@@ -16,7 +16,7 @@ function endpoint() {
   return { sent, incoming, socket };
 }
 
-function service(t, speech = "Très bien !") {
+function service(t, speech = "Très bien !", expression = "neutral") {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
   const first = endpoint(), next = endpoint(), events = [];
   const requests = [];
@@ -25,7 +25,7 @@ function service(t, speech = "Très bien !") {
       requests.push(JSON.parse(init.body));
       return Response.json({ status: "completed", output: [{
         type: "function_call", name: "teach", call_id: "turn",
-        arguments: JSON.stringify({ mode: "calm", transcript: "Merci", speech, expression: "neutral", gesture: "none" }),
+        arguments: JSON.stringify({ mode: "calm", transcript: "Merci", speech, expression, gesture: "none" }),
       }] });
     }
     return { status: 101, webSocket: (first.socket.readyState === 1 ? first : next).socket };
@@ -110,6 +110,29 @@ test("GPT readout stays interruptible through leading silence and measures only 
   assert.deepEqual(logs(), [{ event: "gpt.first_audio", pauseToAudioMs: 560, readToAudioMs: 200 }]);
   voice.close();
 });
+
+for (const expression of ["smile", "amused", "sympathetic"]) {
+  test(`Astra shows one face-only ${expression} reaction before GPT speech`, async t => {
+    const { events, emit, requests, sent, incoming } = service(t, "Je vois.", expression);
+    const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
+    incoming({ type: "session.started" });
+    voice.start();
+    voice.speech();
+    voice.audio(new ArrayBuffer(1280));
+    await voice.pause();
+    const teach = requests[0].tools.find(tool => tool.name === "teach");
+    assert.ok(teach.parameters.properties.expression.enum.includes(expression));
+    const cue = { type: "cue", expression, gesture: "none" };
+    const cues = () => events.filter(e => e.type === "cue");
+    assert.deepEqual(cues(), [cue]);
+    assert.match(sent.at(-1).content, /<say>Je vois\.<\/say>$/);
+    incoming({ type: "session.output_audio.delta", delta: "AAA=" });
+    incoming({ type: "session.output_audio.delta", delta: "AP8=" });
+    assert.equal(events.at(-1).type, "audio");
+    assert.deepEqual(cues(), [cue]);
+    voice.close();
+  });
+}
 
 async function readout(t, speech) {
   const { events, incoming, emit } = service(t, speech);
@@ -388,6 +411,28 @@ test("Gemini controls activity manually and delivers multi-part replies", async 
   voice.close();
 });
 
+test("Gemini supports the same face-only reactions, never extra actions", async t => {
+  const { events, incoming, emit, sent } = service(t);
+  const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true);
+  const tool = sent[0].setup.tools.flatMap(t => t.functionDeclarations ?? []).find(t => t.name === "show_cue");
+  incoming({ setupComplete: {} });
+  for (const expression of ["smile", "amused", "sympathetic"]) {
+    assert.ok(tool.parameters.properties.expression.enum.includes(expression));
+    const args = { expression, gesture: "none" };
+    const call = { name: "show_cue", id: expression, args };
+    const batch = [{ ...call, id: expression + "x", args: { ...args, withAudio: true } }, call,
+      { ...call, id: expression + "y", args: { expression: "surprised", gesture: "wave" } }];
+    if (expression === "sympathetic") batch.push({ id: "slow", name: "set_mode", args: { mode: "calm" } });
+    incoming({ toolCall: { functionCalls: batch } });
+    const replies = sent.at(-1).toolResponse.functionResponses;
+    assert.deepEqual(replies.map(r => r.id), batch.map(c => c.id));
+    assert.ok(replies[0].response.error && replies[1].response.result && replies[2].response.error);
+    assert.deepEqual(events.splice(1), [{ type:"cue", ...args },
+      ...(expression === "sympathetic" ? [{ type:"mode", mode:"calm" }] : [])]);
+  }
+  voice.close();
+});
+
 test("Gemini streams only spoken captions and audio around a silent cue", async t => {
   const { events, incoming, emit } = service(t);
   const log = t.mock.method(console, "log", () => {});
@@ -658,7 +703,7 @@ test("Astra failures disable the current readout without closing the live sessio
 });
 
 test("barge-in cancels pending Astra input before a stale readout reaches GPT-Live", async t => {
-  const { connect, sent, incoming, events, emit } = service(t);
+  const { connect, sent, incoming, events, emit } = service(t, "Je vois.", "sympathetic");
   const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
   incoming({ type: "session.started" });
   voice.start();
@@ -671,7 +716,7 @@ test("barge-in cancels pending Astra input before a stale readout reaches GPT-Li
   await tick();
   assert.equal(request[1].signal.aborted, true);
   assert.ok(!sent.some(m => m.content?.includes("<say>")));
-  assert.ok(!events.some(e => ["audio", "error", "mode", "status"].includes(e.type)));
+  assert.ok(!events.some(e => ["audio", "cue", "error", "mode", "status"].includes(e.type)));
   voice.close();
 });
 
