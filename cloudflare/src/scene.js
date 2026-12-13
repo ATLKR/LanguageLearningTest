@@ -159,18 +159,42 @@ export async function createCamille(canvas) {
   // follows the mandible. The lip aperture in the head mesh provides occlusion.
   const cavity = new THREE.PlaneGeometry(1,1,16,8)
   const inner = cavity.attributes.position
-  const shade = new THREE.Float32BufferAttribute(new Float32Array(inner.count*3),3)
-  cavity.setAttribute('color',shade.setUsage(THREE.DynamicDrawUsage))
-  const mouth = new THREE.Mesh(cavity, new THREE.MeshBasicMaterial({map:expression,vertexColors:true,side:THREE.DoubleSide}))
+  // Keep both surfaces registered as the lips cover the incisors. Sliding
+  // across the atlas moved a whole tooth in a single 40 ms GPU frame.
+  const shade = new THREE.Float32BufferAttribute(new Float32Array(inner.count*2),2)
+  const tongue = new THREE.Float32BufferAttribute(new Float32Array(inner.count*2),2)
+  cavity.setAttribute('exposure',shade.setUsage(THREE.DynamicDrawUsage))
+  cavity.setAttribute('tongue',tongue)
+  const mouth = new THREE.Mesh(cavity, new THREE.ShaderMaterial({
+    uniforms:{expression:uniforms.expression},side:THREE.DoubleSide,
+    vertexShader:`
+      attribute vec2 tongue, exposure;
+      varying vec2 light;
+      varying vec4 samples;
+      void main() {
+        samples = vec4(uv,tongue);
+        light = exposure;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);
+      }`,
+    fragmentShader:`
+      uniform sampler2D expression;
+      varying vec2 light;
+      varying vec4 samples;
+      void main() {
+        vec3 teeth = texture2D(expression,samples.xy).rgb;
+        vec3 tongue = texture2D(expression,samples.zw).rgb;
+        gl_FragColor = vec4(light.x*teeth + light.y*tongue,1.);
+        #include <colorspace_fragment>
+      }`
+  }))
   for (let i=0; i<inner.count; i++) {
     const col = i%17, row = Math.floor(i/17)
     const x = (col-8)*12
     // Sample inside the mouth, past the red lip at either end of the arch.
     const y = 764 - .08*x + .00065*x*x + Math.max(5*smoothstep(Math.abs(x),40,72),(row-1)*8)
     cavity.attributes.uv.setXY(i,(554+x)/width,y/height)
+    tongue.setXY(i,(554+.6*x)/width,(785+3*row)/height)
   }
-  const archUV = cavity.attributes.uv.setUsage(THREE.DynamicDrawUsage)
-  const teeth = archUV.array.slice()
   scene.add(mouth)
   const hand = createHand(scene, renderer)
   const resize = new ResizeObserver(() => {
@@ -225,13 +249,20 @@ export async function createCamille(canvas) {
       // influence). Subtracting jaw motion avoids mistaking an open /a/ for /u/.
       const centre = points[13]
       const protrusion = gpu ? ((gpu[centre.offset+2]-128)/2-jaw*centre.dz)/22 : round*3.5
-      const rounded = uniforms.rounded.value = ready*smoothstep(protrusion,.22,.65)*smoothstep(jaw,.02,.12)
+      const coverage = gpu ? THREE.MathUtils.clamp((protrusion-.04)/.66,0,1) : smoothstep(protrusion,.22,.65)
+      const rounded = uniforms.rounded.value = ready*coverage*smoothstep(jaw,.02,.12)
       const hearing = listening && !speaking && userVoice > .022*8
       if (!thinking || hearing || speaking || resumed) thinkingAt = undefined
       else thinkingAt ??= t
-      const aside = thinkingAt !== undefined && t-thinkingAt < .85
+      const wait = thinkingAt===undefined ? 0 : t-thinkingAt
+      const aside = thinkingAt!==undefined && wait < .85
       glance = damp(glance,aside ? 1 : 0,aside ? 9 : 15,dt)
-      focus = damp(focus,hearing || resumed ? 1 : 0,hearing ? 7 : 4,dt)
+      // Let a long listening turn soften after the initial nod. On a
+      // confirmed wait, look back once, lean in and settle without a loop.
+      const detail = mode==='calm' ? 0 : move
+      const engaged = 1-.35*detail*smoothstep(voiced,1.9,3.4)
+      const returning = detail*smoothstep(wait,.85,1.7)*(.9-.65*smoothstep(wait,2.6,5.8))
+      focus = damp(focus,hearing ? engaged : resumed ? 1 : returning,hearing ? 7 : 4,dt)
       const elapsed = t-nextBlink, blinkTime = aside ? .26 : .19
       // Fast close, brief contact and a slower reopening.
       const blink = uniforms.blink.value = reduced.matches ? 0 :
@@ -264,7 +295,6 @@ export async function createCamille(canvas) {
       posture.lerp(follow,settle)
       const shift = move*posture.x
       const rise = move*(posture.y-44*pitch+18*emphasis)
-      const detail = mode==='calm' ? 0 : move
       const intent = detail*attention*focus*(1-smile)*(1-surprise)
       const turn = detail*(.045*focus-.03*smile-.034*surprise)
       angle.set(move*(.012*sin(t*.83)+pitch+.012*emphasis+.015*glance)-.018*surprise-.022*reaction,
@@ -287,7 +317,7 @@ export async function createCamille(canvas) {
         const shoulders = smoothstep(-y/scale,125,575)
         const torso = rim*scale*(1-.86*shoulders)
         buffer.setXYZ(i,x+cx*(1-scale)+h*(pt.x-x)+torso*(shift-angle.z*(y/scale-pivot.y)*(1-h)),
-          y+cy*(1-scale)+h*(pt.y-y)+torso*(rise+angle.z*(x/scale-pivot.x)*(1-h)+breath*(2+6*shoulders)),
+          y+cy*(1-scale)+h*(pt.y-y)+torso*(rise+angle.z*(x/scale-pivot.x)*(1-h)+breath*(2+6*shoulders)+8*shoulders*intent),
           z+h*(pt.z-z)+torso*lean)
       }
       for (let i=0;i<points.length;i++) {
@@ -327,22 +357,18 @@ export async function createCamille(canvas) {
       mouth.visible = jaw>.002
       if (mouth.visible) {
         // When the lips hide the incisors, look past them to the tongue.
-        const recess = smoothstep(rounded,.42,.87)
+        const visible = (1-rounded)**2
         for (let i=0;i<inner.count;i++) {
           const x = (i%17-8)*12, row = Math.floor(i/17)
           const z = -9-.006*x*x-(row>3 ? 22 : 0)
           // Rounded lips shade the recess, leaving light on the tongue tip.
           const light = 1-gasp*(.62+.23*smoothstep(-z,12,50)-.38*smoothstep(row,4,7))
-          archUV.setXY(i,teeth[2*i]*(1-recess)+(554+.6*x)/width*recess,
-            teeth[2*i+1]*(1-recess)+(785+3*row)/height*recess)
-          const exposure = light*((1-rounded)**2+recess*(.22+.28*smoothstep(row,1,6)))
-          shade.setXYZ(i,exposure,exposure,exposure)
+          shade.setXY(i,light*visible,light*(1-visible)*(.22+.28*smoothstep(row,1,6)))
           // Extend the backing behind raised corners without moving the teeth.
           const y = 775-.08*x-jaw*11+(row-1)*10-Math.max(0,row-3)*(1-jaw)*4-(row===0 ? 22 : 0)
           pose(inner,i,(x-6)*(1-z/distance),(height/2-y)*(1-z/distance),z,1)
         }
         inner.needsUpdate = true
-        archUV.needsUpdate = true
         shade.needsUpdate = true
       }
       hand.update({cue,now,move,mode})

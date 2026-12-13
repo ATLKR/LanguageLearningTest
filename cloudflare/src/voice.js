@@ -5,6 +5,7 @@ import { tools, handleTools } from "./gemini.js";
 
 const GEMINI = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const SILENCE = btoa("\0".repeat(2560)); // 80 ms, mono PCM16 at 16 kHz
+const QUIET_BYTES = 1200 * 32; // 1.2 seconds at 16 kHz PCM16
 
 // The browser sends paced 16 kHz PCM. Only Astra sees learner media on the OpenAI path.
 export async function openVoice(env, provider, emit, continuous = false, attached = () => true) {
@@ -84,7 +85,10 @@ export async function openVoice(env, provider, emit, continuous = false, attache
         return emit({ type: "end" });
       }
       pendingCue = result.cue;
-      reading = { pausedAt, sentAt: Date.now() };
+      reading = {
+        pausedAt, sentAt: Date.now(), bytes: 0, chars: 0, pending: [],
+        anotherPhrase: /[.!?…。！？]\s+\S/u.test(result.speech),
+      };
       send({ type: "session.instructions.append", delegation_id: null, content });
       waiting = setTimeout(() => {
         if (!reading || closed) return;
@@ -208,8 +212,52 @@ export async function openVoice(env, provider, emit, continuous = false, attache
 
   function finishSpeech() {
     if (!voiced || closed) return;
+    clearTimeout(quietTimer);
+    if (reading.extended || reading.pending.length) {
+      console.log({ event: "gpt.phrase_gap", resumed: !!reading.resumed, unvoicedFragments: reading.pending.length });
+    }
     reading = voiced = false;
     emit({ type: "end" });
+  }
+
+  // The PCM boundary and the no-packet watchdog can grant only one shared window.
+  function finishOrWait() {
+    if (!voiced || closed) return;
+    if (reading.extended || (!reading.anotherPhrase && !reading.pending.length)) return finishSpeech();
+    reading.extended = true;
+    quietTimer = setTimeout(finishSpeech, QUIET_BYTES / 32);
+  }
+
+  // ponytail: primary Live PCM has no timestamps or turn IDs. Align the first
+  // fragment to the first voice approximately, allowing one 80 ms packet of skew.
+  // Use provider-aligned audio ranges if they become available.
+  function releaseCaptions() {
+    if (!voiced) return;
+    const through = (reading.bytes - quietBytes) / 32 + 80;
+    while (reading.pending.length && reading.pending[0].at < through) {
+      const { text } = reading.pending.shift();
+      if (reading.sentenceEnd && /[\p{L}\p{N}]/u.test(text)) reading.anotherPhrase = false;
+      if (text.trim()) reading.sentenceEnd = /[.!?…。！？]\s*$/u.test(text);
+      caption("tutor", text);
+    }
+  }
+
+  function transcript({ delta, start_ms, end_ms }) {
+    if (typeof delta !== "string" || !delta) return;
+    reading.chars += delta.length;
+    if (reading.chars > 6000) return fail("음성 자막 길이가 한도를 넘었어요.");
+    let at = 0;
+    const timed = Number.isSafeInteger(start_ms) && start_ms >= 0 && Number.isSafeInteger(end_ms) && end_ms > start_ms;
+    if (timed && reading.chars === delta.length) reading.origin = start_ms;
+    if (timed && reading.origin != null) {
+      at = start_ms - reading.origin;
+    } else if (voiced && (quietBytes > 2560 || (reading.extended && !reading.resumed)) &&
+        reading.sentenceEnd && /[\p{L}\p{N}]/u.test(delta)) {
+      // Without timings, hold a new sentence during silence, but keep late endings.
+      at = reading.bytes / 32 + 80;
+    }
+    reading.pending.push({ at, text: delta });
+    releaseCaptions();
   }
 
   function output(data) {
@@ -221,20 +269,25 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       if (Math.abs(sample) > 140) break;
     }
     if (gpt) {
-      // ponytail: GPT-Live has no turn-end event. Quiet speech can split a turn.
-      // Use a provider boundary when available, or tune with recorded speech.
       if (i >= 0) {
         if (!voiced) {
           const now = Date.now();
           console.log({ event: "gpt.first_audio", pauseToAudioMs: now - reading.pausedAt, readToAudioMs: now - reading.sentAt });
           emit({ type: "thinking", active: false });
         }
+        if (reading.extended) reading.resumed = true;
         voiced = true;
         quietBytes = pcm.length - i - 2;
       } else {
         if (!voiced) return;
         quietBytes += pcm.length;
       }
+      reading.bytes += pcm.length;
+      if (reading.extended && !reading.resumed) {
+        if (quietBytes >= 2 * QUIET_BYTES) finishSpeech();
+        return; // Keep listening for the next phrase without sending extra silence.
+      }
+      releaseCaptions();
     } else {
       const m = geminiStats();
       m.firstAudioMs ??= Date.now() - m.started;
@@ -255,10 +308,10 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       pendingCue = undefined;
     }
     emit({ type: "audio", data });
-    if (gpt && !closed) {
+    if (gpt && !closed && (i >= 0 || quietBytes >= QUIET_BYTES)) {
       clearTimeout(quietTimer);
-      if (quietBytes >= 38400) finishSpeech();
-      else quietTimer = setTimeout(finishSpeech, 1400);
+      if (quietBytes >= QUIET_BYTES) finishOrWait();
+      else quietTimer = setTimeout(finishOrWait, 1400);
     }
   }
 
@@ -291,7 +344,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     if (gpt) {
       if (!reading) return;
       if (event.type === "session.output_audio.delta") output(event.delta);
-      if (event.type === "session.output_transcript.delta") caption("tutor", event.delta);
+      if (event.type === "session.output_transcript.delta") transcript(event);
     } else {
       const update = event.sessionResumptionUpdate;
       if (update) handle = update.resumable === true && typeof update.newHandle === "string" && update.newHandle;

@@ -16,7 +16,7 @@ function endpoint() {
   return { sent, incoming, socket };
 }
 
-function service(t) {
+function service(t, speech = "Très bien !") {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
   const first = endpoint(), next = endpoint(), events = [];
   const requests = [];
@@ -25,7 +25,7 @@ function service(t) {
       requests.push(JSON.parse(init.body));
       return Response.json({ status: "completed", output: [{
         type: "function_call", name: "teach", call_id: "turn",
-        arguments: JSON.stringify({ mode: "calm", transcript: "Merci", speech: "Très bien !", expression: "neutral", gesture: "none" }),
+        arguments: JSON.stringify({ mode: "calm", transcript: "Merci", speech, expression: "neutral", gesture: "none" }),
       }] });
     }
     return { status: 101, webSocket: (first.socket.readyState === 1 ? first : next).socket };
@@ -109,6 +109,156 @@ test("GPT readout stays interruptible through leading silence and measures only 
   assert.deepEqual(thinking(), [true, false, true, false]);
   assert.deepEqual(logs(), [{ event: "gpt.first_audio", pauseToAudioMs: 560, readToAudioMs: 200 }]);
   voice.close();
+});
+
+async function readout(t, speech) {
+  const { events, incoming, emit } = service(t, speech);
+  const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
+  t.after(voice.close);
+  incoming({ type: "session.started" });
+  voice.start();
+  voice.speech();
+  voice.audio(new ArrayBuffer(1280));
+  await voice.pause();
+  const pcm = (n, sample) => {
+    for (let i = 0; i < n; i++) {
+      t.mock.timers.tick(80);
+      incoming({ type: "session.output_audio.delta", delta: btoa(String.fromCharCode(0, sample).repeat(1280)) });
+    }
+  };
+  return {
+    voice, events, play: n => pcm(n, 2), quiet: n => pcm(n, 0),
+    text: (delta, start_ms, end_ms) => incoming({ type: "session.output_transcript.delta", delta, start_ms, end_ms }),
+    captions: () => events.filter(e => e.role === "tutor").map(e => e.text).join(""),
+  };
+}
+
+test("a second phrase after 1.2 seconds of silence stays in the same GPT readout", async t => {
+  const r = await readout(t, "Je vois un rond bleu. Coucou !");
+  r.text("Un rond", 8100, 8700);
+  assert.equal(r.captions(), "");
+  r.play(15);
+  r.quiet(9);
+  r.text(" bleu.", 8700, 9200); // Late fragment of speech already received.
+  r.text(" Coucou !", 10800, 11500); // Future fragment, not evidence of playback.
+  assert.equal(r.captions(), "Un rond bleu.");
+  r.quiet(10);
+  assert.ok(!r.events.some(e => e.type === "end"));
+  r.play(8);
+  assert.equal(r.captions(), "Un rond bleu. Coucou !");
+  r.quiet(15);
+  assert.equal(r.events.at(-1).type, "end");
+  const count = r.events.length;
+  r.play(2);
+  r.text("unrelated");
+  assert.equal(r.events.length, count);
+});
+
+test("a cut during a GPT phrase gap discards pending and late fragments immediately", async t => {
+  const r = await readout(t, "Salut ! Ça va ?");
+  r.play(12);
+  r.text("Salut !"); // Untimed and delayed.
+  r.quiet(16);
+  r.text(" Ça va ?", 0, 0);
+  assert.equal(r.events.filter(e => e.type === "end").length, 0);
+  r.voice.interrupt();
+  assert.equal(r.events.at(-1).type, "end");
+  r.play(10);
+  r.quiet(40);
+  assert.equal(r.captions(), "Salut !");
+  assert.equal(r.events.filter(e => e.type === "end").length, 1);
+});
+
+test("a missing second phrase cannot keep a GPT turn alive or publish an unvoiced caption", async t => {
+  const r = await readout(t, "Bonjour.");
+  r.text("Bonjour.", 4800, 5400);
+  r.play(10);
+  r.text(" Encore.", 7800, 8200);
+  r.quiet(35);
+  assert.equal(r.captions(), "Bonjour.");
+  assert.equal(r.events.filter(e => e.type === "audio").length, 25);
+  assert.equal(r.events.at(-1).type, "end");
+});
+
+test("untimed GPT captions can follow a phrase pause without linking a stray next reply", async t => {
+  const r = await readout(t, "D’accord. Tu essaies ?");
+  r.play(8);
+  r.text("D’accord.", 5, 5);
+  r.quiet(18);
+  r.play(8);
+  r.text(" À toi !");
+  r.quiet(15);
+  assert.equal(r.captions(), "D’accord. À toi !");
+  assert.equal(r.events.filter(e => e.type === "end").length, 1);
+  assert.equal(r.events.filter(e => e.type === "audio").length, 46);
+});
+
+test("an untimed delayed ending can finish the spoken phrase but a silent next phrase cannot", async t => {
+  const r = await readout(t, "Un rond bleu. Coucou !");
+  r.text("");
+  r.quiet(2);
+  r.text("Un rond", 0, 0);
+  r.quiet(2);
+  assert.equal(r.captions(), "");
+  r.play(14);
+  r.quiet(16);
+  r.text(" bleu.");
+  r.text(" Coucou !");
+  r.quiet(16);
+  assert.equal(r.captions(), "Un rond bleu.");
+  assert.equal(r.events.at(-1).type, "end");
+});
+
+test("a later timestamp cannot anchor a readout that began with untimed text", async t => {
+  const r = await readout(t, "Oui. Bien.");
+  r.text("Oui.", 0, 0);
+  r.play(10);
+  r.quiet(10);
+  r.text(" Bien.", 2340, 3120);
+  r.quiet(30);
+  assert.equal(r.captions(), "Oui.");
+  assert.equal(r.events.at(-1).type, "end");
+});
+
+test("two already spoken phrases do not extend the trailing silence", async t => {
+  const r = await readout(t, "Oui. Bien.");
+  r.text("Oui.", 100, 900);
+  r.play(10);
+  r.quiet(4);
+  r.text(" Bien.", 1220, 2000);
+  r.play(10);
+  r.quiet(15);
+  assert.equal(r.captions(), "Oui. Bien.");
+  assert.equal(r.events.at(-1).type, "end");
+});
+
+test("a packet stall and subsequent silence share one bounded continuation window", async t => {
+  const r = await readout(t, "Oui. Bien.");
+  r.text("Oui.");
+  r.play(10);
+  t.mock.timers.tick(1400);
+  r.text(" Bien.");
+  r.quiet(14);
+  assert.ok(!r.events.some(e => e.type === "end"));
+  t.mock.timers.tick(80);
+  assert.equal(r.events.at(-1).type, "end");
+  assert.equal(r.captions(), "Oui.");
+  r.play(2);
+  assert.equal(r.events.at(-1).type, "end");
+});
+
+test("GPT voice can resume after a packet stall and disconnect cancels the pending finish", async t => {
+  const r = await readout(t, "Oui. Bien.");
+  r.text("Oui.");
+  r.play(10);
+  t.mock.timers.tick(1500);
+  r.text(" Bien.");
+  assert.equal(r.captions(), "Oui.");
+  r.play(10);
+  assert.equal(r.captions(), "Oui. Bien.");
+  r.voice.close();
+  t.mock.timers.tick(5000);
+  assert.ok(!r.events.some(e => e.type === "end"));
 });
 
 test("an established Gemini connection survives handshake and former lesson timers", async t => {

@@ -541,6 +541,23 @@ for (provider.value of ["gemini", "openai"]) {
   assert.deepEqual(ws.sent.filter(e => e !== "pcm"),
     provider.value === "openai" ? ["speech","interrupt","pause"] : ["interrupt"]);
   assert.equal(ws.sent.indexOf(provider.value === "openai" ? "speech" : "interrupt"),8);
+  // A multi-sentence answer can pause after the last queued buffer.
+  ctx.currentTime += .4;
+  ws.emit("end");
+  ws.emit("audio",audio);
+  played.at(-1).onended();
+  assert.equal(ui.cut.hidden,false);
+  ui.cut.onclick();
+  assert.equal(ws.sent.at(-1),"interrupt");
+  assert.equal(ui.cut.hidden,true);
+  const count = played.length;
+  ws.emit("audio",audio);
+  assert.equal(played.length,count);
+  ws.emit("end");
+  ws.emit("audio",audio);
+  played.at(-1).onended();
+  packets(3,6300);
+  assert.equal(ws.sent.at(-1),"interrupt");
   ui.finish.onclick();
 }
 
@@ -579,7 +596,10 @@ await ui.check.onclick();
 assert.match(ui.qualityResult.textContent, /WAV/);
 assert.equal(ws,previousSocket);
 vm.runInContext("scene.update = state => state.pose?.[0] === 98", browser);
+let elapsed = 0;
+browser.performance = {now:() => elapsed};
 for (provider.value of ["gemini","openai"]) {
+  const gpt = provider.value === "openai";
   ui.balance.checked = true;
   const before = ws;
   select();
@@ -605,14 +625,15 @@ for (provider.value of ["gemini","openai"]) {
   played.at(-1).onended();
   if (provider.value === "gemini") ws.emit("interrupt");
   for (let i=0; i<42; i++) {
-    ctx.currentTime += .04;
+    elapsed += 40;
+    if (gpt) ctx.currentTime += .04;
     packet();
     if (i===3) assert.equal(ui.tutor.textContent,"");
     if (i===26 && provider.value === "openai") {
       // An interrupted reply after the prompt must also lose its completed chunks.
       ws.emit("cue",{gesture:"three"});
       ws.emit("caption",{role:"tutor",text:"Pardon"});
-      ws.emit("audio",{...audio,id:8});
+      ws.emit("audio",{data:btoa("\xff\x7f"),id:8});
       played.at(-1).onended();
       ws.emit("interrupt");
     }
@@ -625,7 +646,14 @@ for (provider.value of ["gemini","openai"]) {
   ws.emit("cue",{gesture:"wave"});
   if (provider.value === "gemini") ws.emit("caption",{role:"user",text:"Salut"});
   ws.emit("caption",{role:"tutor",text:"jour"});
-  ws.emit("audio",{data:btoa("\0\x80\xff\x7f" + "\0".repeat(19196)),id:1});
+  // A slow audio clock must not hide a long wait. A frozen one can also
+  // queue a quiet packet before the first audible syllable.
+  elapsed += gpt ? 5921 : 80;
+  if (gpt) ctx.currentTime += 3.421;
+  else ws.emit("audio",{data:btoa("\x8c\0".repeat(1920)),id:0});
+  const leading = gpt ? null : played.at(-1);
+  const pcm = (gpt ? "" : "\0".repeat(320)) + "\0\x80\xff\x7f" + "\0".repeat(19196);
+  ws.emit("audio",{data:btoa(pcm),id:1});
   const answer = played.at(-1);
   ctx.currentTime = answer.at + .14;
   ws.emit("frames",{id:1,fps:25,frames:[btoa("a"),btoa("b")]});
@@ -634,7 +662,14 @@ for (provider.value of ["gemini","openai"]) {
   assert.equal(ui.qualityResult.textContent,"");
   assert.equal(ui.saveReply.href,undefined);
   answer.onended();
-  assert.match(ui.qualityResult.textContent,/보낸 도형 .*(원|정사각형).*Bonjour.*wave.*재생 완료 분량 0\.60초.*마지막 음성 감지 → 첫 재생 예약 1740ms.*스피커 출력 지연 제외.*고유 프레임 1.*수신 2.*지연 1/s);
+  if (leading) {
+    assert.equal(ui.saveReply.href,undefined);
+    leading.onended(); // callbacks need not run in playout order
+  }
+  assert.match(ui.qualityResult.textContent,/보낸 도형 .*(원|정사각형).*Bonjour.*wave.*재생 완료 분량 0\.(60|73)초.*스피커 출력 지연 제외.*고유 프레임 1.*수신 2.*지연 1/s);
+  assert.match(ui.qualityResult.textContent, gpt
+    ? /마지막 음성 감지 → 첫 답변 음성 수신 7441ms · 재생 시작 예상 7661ms.*960ms 후 발화 멈춤 신호 전송 · 전송 6481ms 후 수신 · 재생 대기 220ms.*오디오 시계 2500ms 느림/s
+    : /마지막 음성 감지 → 첫 답변 음성 수신 1600ms · 재생 시작 예상 1950ms.*1440ms 후 입력 종료 신호 전송 · 전송 160ms 후 수신 · 재생 대기 350ms.*오디오 시계 1600ms 느림/s);
   assert.doesNotMatch(ui.qualityResult.textContent,/Salut|Pardon|two|three/);
   assert.equal(ws.sent.at(-1),"stop");
   const url = ui.saveReply.href;
@@ -644,12 +679,12 @@ for (provider.value of ["gemini","openai"]) {
   ui.saveReply.onclick();
   assert.match(ui.saveReply.download,/^camille-reply-\d{13}\.wav$/);
   const reply = Buffer.from(await resolveObjectURL(url).arrayBuffer());
-  assert.equal(reply.length,19244);
+  const expected = Buffer.from((gpt ? "" : "\x8c\0".repeat(1920)) + pcm,"latin1");
+  assert.equal(reply.length,44+expected.length);
   assert.equal(reply.toString("ascii",0,4),"RIFF");
   assert.equal(reply.readUInt32LE(24),16000);
-  assert.equal(reply.readUInt32LE(40),19200);
-  assert.equal(reply.readInt16LE(44),-32768);
-  assert.equal(reply.readInt16LE(46),32767);
+  assert.equal(reply.readUInt32LE(40),expected.length);
+  assert.deepEqual(reply.subarray(44),expected);
   visible(false);
   assert.equal(ui.checkReply.hidden,true);
   assert.equal(ui.replyAudio.src,undefined);
@@ -658,6 +693,27 @@ for (provider.value of ["gemini","openai"]) {
   assert.equal(ui.qualityResult.textContent,"");
   visible(true);
 }
+// Gemini may answer before the synthetic silence tail has finished.
+provider.value = "gemini";
+ui.gpu.checked = false;
+select();
+await ui.check.onclick();
+ws.emit("ready",{gpu:false,rate:24000});
+for (let i=0; i<40; i++) {
+  elapsed += 40;
+  ctx.currentTime += .04;
+  packet();
+  if (i===23) {
+    ws.emit("audio",{data:btoa("\xff\x7f".repeat(2400))});
+    ws.emit("end");
+  }
+  if (i===27) played.at(-1).onended();
+}
+assert.match(ui.qualityResult.textContent,/첫 답변 음성 수신 800ms · 재생 시작 예상 860ms.*1440ms 후 입력 종료 신호 전송 · 전송 640ms 전 수신 · 재생 대기 60ms/s);
+assert.doesNotMatch(ui.qualityResult.textContent,/오디오 시계/);
+provider.value = "openai";
+ui.gpu.checked = true;
+browser.performance = performance;
 // 46 matched poses, two 160 ms batches arrive late. Only two paint callbacks
 // during playback. Each loss has exactly one reason, including the pending tail.
 ui.balance.checked = true;
@@ -786,9 +842,13 @@ for (const extra of [0,1]) {
   for (const n of [120000,120000+extra]) {
     ws.emit("audio",{data:btoa("\0".repeat(n*2))});
     played.at(-1).onended();
+    assert.equal(ui.qualityResult.textContent,"");
+    assert.equal(ui.cut.hidden,true);
   }
   ws.emit("end");
   const url = ui.saveReply.href;
+  assert.match(ui.qualityResult.textContent,/답변 음성을 감지하지 못해/);
+  assert.doesNotMatch(ui.qualityResult.textContent,/재생 시작 예상/);
   if (extra) assert.equal(url,undefined);
   else {
     const reply = Buffer.from(await resolveObjectURL(url).arrayBuffer());

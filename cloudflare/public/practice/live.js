@@ -194,8 +194,20 @@ function stop(message, replaced = false) {
     if (q.lastVoice != null) {
       lines.push((s.provider === 'openai' ? 'Astra + GPT-Live' : 'Gemini 4 Live') + ' · 보낸 도형 ' + q.shape,
         '답변 자막 · ' + ($('tutor').textContent || '없음'), '동작 신호 · ' + ([...q.gestures].join(', ') || '없음'),
-        '재생 완료 분량 ' + q.played.toFixed(2) + '초' +
-        (q.delay == null ? '' : ' · 마지막 음성 감지 → 첫 재생 예약 ' + q.delay + 'ms (스피커 출력 지연 제외)'))
+        '재생 완료 분량 ' + q.played.toFixed(2) + '초')
+      if (q.first) {
+        const {arrival, scheduled, drift} = q.first
+        lines.push(`마지막 음성 감지 → 첫 답변 음성 수신 ${Math.round(arrival - q.lastVoice)}ms` +
+          ` · 재생 시작 예상 ${Math.round(scheduled - q.lastVoice)}ms (스피커 출력 지연 제외)`)
+        const sent = q.pause ?? q.end
+        if (sent != null) {
+          const event = q.pause != null ? '발화 멈춤' : '입력 종료'
+          const order = arrival < sent ? '전' : '후'
+          lines.push(`${Math.round(sent - q.lastVoice)}ms 후 ${event} 신호 전송 · 전송 ${Math.round(Math.abs(arrival - sent))}ms ${order} 수신` +
+            ` · 재생 대기 ${Math.round(scheduled - arrival)}ms`)
+        }
+        if (Math.abs(drift) >= 40) lines.push(`오디오 시계 ${Math.abs(drift)}ms ${drift > 0 ? '느림' : '빠름'}`)
+      } else if (q.played) lines.push('답변 음성을 감지하지 못해 지연 시간을 표시하지 않았어요.')
       if (q.gpu) {
         const f = q.frames
         lines.push('GPU 입 모양 · 3D에 그린 고유 프레임 ' + f.rendered + ' · 시각 확인된 수신 ' +
@@ -289,7 +301,7 @@ function controls(s) {
     if (s.rate) status(playing ? '점검 · 응답 재생 중' : s.muted ? '점검 · 응답 대기 중' : '점검 · 합성 음성 전송 중')
     return
   }
-  $('cut').hidden = !playing && !s.thinking
+  $('cut').hidden = !playing && !s.thinking && !s.turn
   $('talk').disabled = !s.rate || s.asking
   $('camera').disabled = !s.rate
   $('talk').textContent = s.muted ? '마이크 켜기' : '음소거'
@@ -305,7 +317,9 @@ function controls(s) {
 }
 
 function send(s, type, fields) {
-  if (s.ws.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({type, ...fields}))
+  if (s.ws.readyState !== WebSocket.OPEN) return
+  if (s.check && (type === 'pause' || type === 'end')) s.check[type] = performance.now()
+  s.ws.send(JSON.stringify({type, ...fields}))
 }
 
 function cameraOff(s, message) {
@@ -440,7 +454,7 @@ function interrupt(s) {
   s.nextUser = s.nextTutor = false
   s.cue = s.pendingCue = null
   if (s.check) {
-    s.check.delay = null
+    s.check.first = null
     s.check.samples = s.check.reply.length = 0
     s.check.played = s.timedFrames = s.lateFrames = 0
     s.check.frames = frameStats()
@@ -457,7 +471,7 @@ $('cut').onclick = () => {
     s.thinking = false
     return interrupt(s)
   }
-  if (!s?.sources.size) return
+  if (!s?.sources.size && !s?.turn) return
   if (!s.replay && s.turn) {
     send(s, 'interrupt')
     s.skipTurn = true
@@ -515,10 +529,13 @@ function micPacket(s, data) {
     }
   }
   const now = s.ctx.currentTime
-  if (s.check && speech && (s.voiced >= 3 || bargeIn || s.check.lastVoice != null)) {
+  const q = s.check
+  if (q && speech && (bargeIn || (!overlap && (s.voiced >= 3 || (q.lastVoice != null && q.pause == null && !q.played))))) {
     // Discard a completed greeting or backchannel. Active playback follows normal barge-in.
-    if (!overlap && (s.check.lastVoice == null || s.check.delay != null || s.cue || s.pendingCue || $('tutor').textContent)) interrupt(s)
-    s.check.lastVoice = now
+    if (!overlap && (q.lastVoice == null || q.played || s.cue || s.pendingCue || $('tutor').textContent)) interrupt(s)
+    q.lastVoice = s.voiceAt
+    q.audioAt = now
+    q.pause = null
   }
   if (bargeIn) {
     if (!s.replay) {
@@ -740,18 +757,35 @@ function draw(s, recovered) {
 }
 requestAnimationFrame(animate)
 
-function play(s, buf, id) {
+function play(s, buf, id, arrival) {
   const src = s.ctx.createBufferSource()
   src.buffer = buf
   src.playbackRate.value = speed
   src.connect(s.meter)
-  const start = Math.max(s.next, s.ctx.currentTime + (s.sources.size ? .005 : (s.gpu && !s.replay ? .22 : .06)))
+  const now = s.ctx.currentTime
+  const start = Math.max(s.next, now + (s.sources.size ? .005 : (s.gpu && !s.replay ? .22 : .06)))
   if (s.gpu && !s.replay && !s.sources.size) {
     if (s.check) s.check.frames.last = start
     watchVideo(s, start)
   }
   const reply = s.check?.lastVoice != null && s.silence > 0
-  if (reply) s.check.delay ??= Math.round((start - s.check.lastVoice) * 1000)
+  if (reply) {
+    const q = s.check
+    if (!q.first) {
+      // Match the Worker's voiced PCM threshold. A suspended audio clock
+      // cannot measure elapsed time, only the lead to the scheduled sample.
+      const at = performance.now()
+      const onset = buf.getChannelData(0).findIndex(sample => Math.abs(sample) > 140 / 32768)
+      if (onset >= 0) q.first = {
+        arrival, scheduled:at + (start - now + onset / (s.rate * speed)) * 1000,
+        drift:Math.round(at - q.lastVoice - (now - q.audioAt) * 1000)
+      }
+    }
+    // Preserve scheduling order. Only publish after all sources have ended.
+    q.samples += buf.length
+    if (q.samples <= s.rate * 10) q.reply.push(buf)
+    else q.reply.length = 0
+  }
   if (s.pendingCue && !s.replay) {
     // Let the face anticipate the first spoken sound by up to two 40 ms frames.
     s.cue = { ...s.pendingCue, at:performance.now() + Math.max(0, (start - s.ctx.currentTime) * 1000 - 80) }
@@ -759,13 +793,7 @@ function play(s, buf, id) {
   }
   src.onended = () => {
     if (active !== s || !s.sources.delete(src)) return
-    if (reply) {
-      const q = s.check
-      q.played += buf.duration / speed
-      q.samples += buf.length
-      if (q.samples <= s.rate * 10) q.reply.push(buf)
-      else q.reply.length = 0
-    }
+    if (reply) s.check.played += buf.duration / speed
     if (!s.sources.size) {
       clearVideo(s)
       if (!s.turn) clearOverlap(s)
@@ -871,6 +899,7 @@ function receive(s, msg) {
     }
     case 'audio': {
       if (s.skipTurn || now < s.quietUntil || soundBlocked(s)) break
+      const arrival = s.check && !s.check.first ? performance.now() : null
       const bytes = atob(msg.data)
       if (!s.rate || !bytes.length || bytes.length % 2) throw Error()
       if (s.replay) interrupt(s)
@@ -886,7 +915,7 @@ function receive(s, msg) {
       }
       s.turn = true
       const first = !s.sources.size
-      play(s, buf, msg.id)
+      play(s, buf, msg.id, arrival)
       if (first) controls(s)
       break
     }
@@ -997,7 +1026,7 @@ function showCheckReply({check:{reply, samples}, rate}) {
 }
 
 function finishCheck(s) {
-  if (s.check?.delay == null || !s.check.played || !s.muted || s.turn || s.sources.size) return
+  if (!s.check?.played || !s.muted || s.turn || s.sources.size) return
   try { showCheckReply(s) } finally { stop('점검을 마쳤어요.') }
 }
 

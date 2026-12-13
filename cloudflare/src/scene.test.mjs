@@ -18,7 +18,9 @@ const mock = `
       globalThis.material = scene.children[0].material.uniforms
       globalThis.arch = scene.children[1].geometry.attributes.position
       globalThis.archUV = scene.children[1].geometry.attributes.uv
-      globalThis.shade = scene.children[1].geometry.attributes.color
+      globalThis.tongueUV = scene.children[1].geometry.attributes.tongue
+      globalThis.mouthVisible = scene.children[1].visible
+      globalThis.shade = scene.children[1].geometry.attributes.exposure
       globalThis.handVisible = !!scene.children[2]?.visible
     }
   }`
@@ -63,6 +65,18 @@ assert.ok((await pose({userVoice:.4, mode:'calm'}))[7] < hearing[7])
 assert.ok((await pose({resumed:true}))[2] > rest[2])
 assert.ok((await pose({userVoice:.4}, false, 1800))[3] < (await pose({}, false, 1800))[3])
 assert.deepEqual(await pose({thinking:true}, true), await pose({}, true))
+// A long turn followed by a real processing wait. Return to attention once,
+// then settle without opening the mouth or starting a countdown gesture.
+const turn = thinking => ms => ms<=3600 ? {userVoice:.45} : {thinking}
+const lean = []
+for (const wait of [2200,7000]) {
+  const idle = await pose(turn(false),false,3600+wait)
+  const active = await pose(turn(true),false,3600+wait)
+  lean.push(active[2]-idle[2])
+  assert.equal(mouthVisible,false)
+}
+assert.ok(lean[0]>12 && lean[1]>2 && lean[1]<lean[0]/2)
+assert.deepEqual(await pose({thinking:true},true,7000),await pose({},true,7000))
 assert.deepEqual(await pose({userVoice:.4}, true), await pose({}, true))
 const cue = expression => ({ cue:{ expression, gesture:'none', at:0 } })
 const onset = await pose(cue('surprised'), false, 40)
@@ -88,6 +102,7 @@ const closed = await pose({speaking:true, pose:gpu, ...cue('surprised')}, false,
 assert.ok(Math.abs(closed[6]) < 1)
 // play() marks speech as scheduled before either the meter or CUDA moves.
 const vowel = gpu.slice()
+const fullyLit = () => shade.array.every((v,i)=>v===(i%2 ? 0 : 1))
 vowel[0] = 128
 vowel[17] = 84 // lower lip landmark 14 moves down 22 units
 for (const lead of [0,80]) for (const packet of [undefined,vowel]) {
@@ -98,7 +113,7 @@ for (const lead of [0,80]) for (const packet of [undefined,vowel]) {
   const level = tilt(), neutralCheeks = cheeks()
   const reaction = await pose(now => ({...frame(now),...cue('surprised')}),false,400)
   assert.ok(tilt()>level+60 && cheeks()<neutralCheeks-8 && reaction[5]>normal[5])
-  assert.ok(Math.abs(reaction[6]-normal[6])<1 && shade.array.every(v=>v===1))
+  assert.ok(Math.abs(reaction[6]-normal[6])<1 && fullyLit())
 }
 let time = 100
 globalThis.performance = { now:() => time }
@@ -127,7 +142,7 @@ for (const hz of [60,72,90,120]) {
 // A raised, open corner must still have a recessed surface behind it.
 await pose({speaking:true,volume:.3,...cue('smile')})
 assert.ok(arch.getY(15) > face.getY(415) && arch.getZ(15) < face.getZ(415))
-assert.ok(shade.array.every(value => value===1))
+assert.ok(fullyLit())
 // Match kernel.js half-pixel XYZ packing, including jaw depth independent of
 // protrusion. At the same jaw opening a rounded vowel covers the incisors.
 function packet(jaw, round) {
@@ -147,15 +162,33 @@ assert.ok(material.neutral.value>.95)
 await pose({speaking:true,pose:packet(.35,0)})
 assert.equal(material.rounded.value,0)
 assert.ok(archUV.getY(42)*1402<780) // visible incisor
+const fixedTooth = archUV.getY(42)
 const aperture = face.getY(81)-face.getY(178)
 assert.ok(aperture>8)
 await pose(rounded)
-assert.ok(material.rounded.value>.95 && archUV.getY(42)*1402>785) // behind teeth
-assert.ok(shade.getX(110)>shade.getX(42) && shade.getX(42)>.1)
+assert.ok(material.rounded.value>.95 && tongueUV.getY(42)*1402>785)
+assert.ok(shade.getY(110)>shade.getY(42) && shade.getX(42)<.01)
 const rim = mesh.vertices.length/7
 assert.ok(face.getY(rim+4)-face.getY(rim+5)>aperture/2)
 assert.ok(Math.abs(face.getY(rim+2)-face.getY(rim+3))<.01)
 assert.ok(Math.abs(face.getY(81)-face.getY(178)-aperture)<1)
+// 25 fps /a/ to /o/ to /m/: no sliding incisors or delayed closure.
+const transition = ms => {
+  const k = Math.max(0,(ms-400)/200)
+  return {speaking:true,pose:k>1 ? gpu : packet(.82-.37*k,.71*k)}
+}
+let previous = 1
+for (let ms=400;ms<=600;ms+=40) {
+  await pose(transition,false,ms)
+  assert.equal(archUV.getY(42),fixedTooth)
+  const visibility = shade.getX(42)
+  assert.ok(visibility<=previous && previous-visibility<.4)
+  previous = visibility
+}
+assert.ok(previous<.01)
+await pose(transition,false,640)
+assert.equal(mouthVisible,false)
+assert.equal(material.rounded.value,0)
 await pose({speaking:true,volume:.32,vowel:.08})
 assert.ok(material.rounded.value>.9)
 globalThis.missingAtlas = true
