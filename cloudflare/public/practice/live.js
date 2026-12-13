@@ -464,6 +464,7 @@ function interrupt(s) {
     s.check.gestures.clear()
   }
   $('user').textContent = $('tutor').textContent = ''
+  pinned = true
   controls(s)
 }
 
@@ -631,6 +632,20 @@ $('talk').onclick = async () => {
     micUnavailable(s, '마이크 권한과 브라우저 설정을 확인하세요.')
   }
 }
+
+// Keep the last line in view on rotation or when search results take space,
+// unless the learner scrolled up to read an earlier line.
+const captions = $('captions')
+let pinned = true
+captions.onscroll = () => {
+  pinned = captions.scrollHeight - captions.clientHeight - captions.scrollTop <= 1
+}
+function followCaptions() {
+  // At scrollTop zero a shorter reply or larger viewport fires no scroll event.
+  if (!pinned && captions.scrollHeight <= captions.clientHeight + 1) pinned = true
+  if (pinned) captions.scrollTop = captions.scrollHeight
+}
+new ResizeObserver(followCaptions).observe(captions)
 
 $('subs').onclick = () => {
   const hide = $('subs').getAttribute('aria-pressed') === 'true'
@@ -866,6 +881,7 @@ function receive(s, msg) {
         $('avatarStatus').hidden = true
         s.nextUser = s.nextTutor = false
         $('user').textContent = $('tutor').textContent = ''
+        pinned = true
         $('sources').hidden = true
       }
       controls(s)
@@ -922,11 +938,11 @@ function receive(s, msg) {
       } else if (msg.role === 'tutor' && s.nextTutor && !queuedTail) {
         if (s.nextUser) $('user').textContent = ''
         $('tutor').textContent = ''
+        pinned = true
         s.nextUser = s.nextTutor = false
       }
       $(msg.role).textContent += msg.text
-      const panel = $('captions')
-      panel.scrollTop = panel.scrollHeight
+      followCaptions()
       break
     }
     case 'audio': {
@@ -1187,6 +1203,8 @@ async function start(saved, file) {
   }
   $('setup').hidden = $('privacy').hidden = true
   $('practice').hidden = false
+  pinned = true
+  if (!saved) window.scrollTo(0, 0)
   $('avatarStatus').hidden = !s.gpu
   $('avatarStatus').textContent = ''
   showMode(s, saved?.mode || 'conversation')

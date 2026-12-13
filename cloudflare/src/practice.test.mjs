@@ -55,7 +55,9 @@ const browser = vm.createContext({
   AudioWorkletNode:class { port = port = {postMessage:noop}; connect() {} },
   document:{ getElementById:id => ui[id], querySelector:() => provider, querySelectorAll:() => [provider],
     addEventListener:(type, fn) => { events[type] = fn; } },
-  window:{addEventListener:(type, fn) => { events[type] = fn; }}, matchMedia:() => ({matches:false}),
+  window:{addEventListener:(type, fn) => { events[type] = fn; }, scrollY:65, scrollTo(x,y){ this.scrollY = y; }},
+  ResizeObserver:class { constructor(fn){ this.observe = el => { el.resize = fn; }; } },
+  matchMedia:() => ({matches:false}),
   navigator:{mediaDevices:{getUserMedia:async () => {
     permissions++;
     return {getTracks:() => [track], getAudioTracks:() => [track]};
@@ -80,6 +82,7 @@ assert.equal(cue, null);
 ui.startMuted.checked = ui.gpu.checked = ui.balance.checked = true;
 ui.setup.onchange();
 await ui.begin.onclick();
+assert.equal(browser.window.scrollY, 0);
 assert.equal(ws.url.searchParams.get("continuous"), "1");
 ws.emit("ready", {rate:24000, gpu:true});
 assert.equal(permissions, 0);
@@ -198,6 +201,50 @@ ws.emit("end");
 played.at(-1).onended();
 const caption = (role,text) => ws.emit("caption",{role,text});
 const captions = () => [ui.user.textContent,ui.tutor.textContent];
+// Rotation and citations can shrink captions without any new text arriving.
+const panel = ui.captions;
+Object.assign(panel,{clientHeight:143,scrollHeight:143,scrollTop:0});
+panel.onscroll();
+Object.assign(panel,{clientHeight:86,scrollHeight:139});
+panel.resize();
+assert.ok(panel.scrollTop >= 53);
+panel.scrollTop = 8;
+panel.onscroll();
+panel.scrollHeight = 180;
+panel.resize();
+caption("tutor","Encore");
+assert.equal(panel.scrollTop,8);
+panel.scrollTop = 93.5;
+panel.onscroll();
+panel.scrollHeight = 208;
+panel.resize();
+assert.ok(panel.scrollTop >= 122);
+ws.emit("interrupt");
+// A reader already at the top gets no scroll event when the old reply vanishes.
+Object.assign(panel,{clientHeight:86,scrollHeight:300,scrollTop:0});
+panel.onscroll();
+caption("tutor","Answer A");
+assert.equal(panel.scrollTop,0);
+ws.emit("end");
+panel.scrollHeight = 86;
+caption("tutor","New");
+assert.equal(ui.tutor.textContent,"New");
+panel.scrollHeight = 200;
+caption("tutor"," answer");
+assert.ok(panel.scrollTop >= 114);
+panel.scrollTop = 0;
+panel.onscroll();
+panel.clientHeight = 200;
+panel.resize();
+panel.clientHeight = 86;
+panel.resize();
+assert.ok(panel.scrollTop >= 114);
+panel.scrollTop = 0;
+panel.onscroll();
+ws.emit("end");
+caption("tutor","Full replacement");
+assert.ok(panel.scrollTop >= 114);
+ws.emit("interrupt");
 const received = [];
 for (const order of [null, ["user","tutor"], ["tutor","user"]]) {
   caption("user","U1");
@@ -338,6 +385,7 @@ await ui.begin.onclick();
 const first = ws, room = ws.url.searchParams.get("room");
 assert.match(room, /^[a-f0-9-]{36}$/);
 assert.equal(ws.url.searchParams.has("resume"), false);
+browser.window.scrollY = 42;
 visible(false);
 events.pagehide();
 assert.deepEqual(first.sent, ["detach"]);
@@ -347,6 +395,7 @@ await tick();
 assert.notEqual(ws, first);
 assert.equal(ws.url.searchParams.get("room"), room);
 assert.equal(ws.url.searchParams.get("resume"), "1");
+assert.equal(browser.window.scrollY, 42); // Reattaching keeps the learner's reading position.
 first.onclose();
 first.emit("error", {message:"stale"});
 ws.emit("ready", {rate:24000, gpu:true});

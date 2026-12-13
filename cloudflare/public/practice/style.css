@@ -206,7 +206,7 @@ summary, .logout { padding-block: 9px }
 #camera { background: #fffdf8 }
 #camera.sharing { color: white; background: var(--teal); border-color: var(--teal) }
 #finish { background: #f7e4dc; color: #943924; border-color: transparent; gap: 10px }
-#talk.muted { background: #725039 }
+#talk.muted:enabled { background: #725039 }
 #begin::before, #finish::before, #talk::before, #camera::before, #repeat::before, #speed::before {
   content: ""; flex: none; width: 18px; height: 18px; background: currentColor;
   mask: var(--icon) center / contain no-repeat;
@@ -233,8 +233,7 @@ summary, .logout { padding-block: 9px }
 @media (max-width: 799px) {
   main:has(#practice:not([hidden])) #screen { width: min(100%, 47svh) }
   main:has(#practice:not([hidden])) .studio { gap: 12px; margin: 12px auto }
-  #practice { position: relative }
-  .actions { position: sticky; bottom: env(safe-area-inset-bottom); background: var(--paper); padding-block: 4px }
+  #cameraNote { margin-top: 4px }
   #setup h2, .intro { text-align: center }
   .intro { text-wrap: balance; font-size: .81rem; margin: 8px 0 12px }
   #setup legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
@@ -278,9 +277,12 @@ summary, .logout { padding-block: 9px }
   .actions button::before { display: none }
   .actions button { font-size: .82rem; min-height: 44px; padding-inline: 2px }
   main:has(#practice:not([hidden])) header { min-height: 43px }
-  main:has(#practice:not([hidden])) .studio { margin: 8px auto; gap: 16px }
+  main:has(#practice:not([hidden])) .studio { margin: 4px auto; gap: 16px }
   main:has(#practice:not([hidden])) #screen { width: min(100%, 70svh); aspect-ratio: 1 }
-  #captions { height: 24svh; margin: 4px 0 }
+  #status { padding-bottom: 2px; font-size: .95rem }
+  #captions { height: 24svh; margin: 0 }
+  #sources { margin-bottom: 0 }
+  #cameraNote, .actions { margin-top: 4px }
   #tutor { font-size: 1.35rem }
   .controls button { font-size: .81rem }
   #speed::before, #repeat::before { display: none }
