@@ -354,6 +354,8 @@ function geometry() {
 
 export function createHand(scene,renderer) {
   let hand, surface, last, amount, lastWave, readyAt, disposed = false
+  const elbow = new THREE.Vector3(), opposite = elbow.clone()
+  const swing = new THREE.Quaternion(), angles = new THREE.Euler()
   const uniforms = {handMap:{value:null},detail:{value:0}}
   // The portrait is already ready. Decode the optional map independently,
   // warm the GPU outside the animation loop and blend in a late arrival.
@@ -371,7 +373,7 @@ export function createHand(scene,renderer) {
     else setTimeout(upload,0)
   }, () => {}) // An older bundle or offline cache still has the base material.
   return {
-    update({cue,now,move,mode}) {
+    update({cue,now,move,mode,shoulderMotion,emphasis=0}) {
       const gesture = cue?.gesture
       const t = (now-cue?.at)/1000
       const duration = mode==='calm' ? 4 : 3.2
@@ -399,9 +401,26 @@ export function createHand(scene,renderer) {
       // Lift in an arc toward the camera, turning the palm as the wrist rises.
       const turn = move*(1-rise)
       if (up) hand.rotation.set(1.1-.10*turn,.39+.15*turn,1.2-.12*turn,'ZXY')
-      else hand.rotation.set(-.055+.28*wave-.095*turn,-.07+.04*move*sin(3*t)-.23*turn,.055+wave-.068*turn,'XYZ')
+      else hand.rotation.set(-.055+.28*wave-.095*turn,-.07-.23*turn,.055+wave-.068*turn,'XYZ')
       hand.position.set((up ? -343 : -386)+100*wave-48*(1-rise)**2,
-        -1300+rise*(up ? 1080 : 888)+move*6*sin(4*t),(up ? 290 : 174)-110*turn)
+        -1300+rise*(up ? 1080 : 888),(up ? 290 : 174)-110*turn)
+      if (move && shoulderMotion) {
+        // The first forearm ring centres the elbow. Translate with the torso
+        // and rotate about that joint, keeping the forearm at its fitted length.
+        const vertices = hand.geometry.attributes.position
+        elbow.fromBufferAttribute(vertices,0).lerp(opposite.fromBufferAttribute(vertices,sides/2),.5)
+          .multiply(hand.scale).applyQuaternion(hand.quaternion)
+        hand.position.addScaledVector(shoulderMotion,rise).add(elbow)
+        // Counter some shoulder travel at the elbow, especially during the
+        // wide wave. Reach once and settle onto the smoothed voice envelope.
+        const follow = gesture==='wave' ? .28 : .8
+        const counter = (1-follow)*rise/elbow.length()
+        const reach = move*rise*follow*(.8*(1-smoothstep(t,.55,1.55))+.7*emphasis)
+        swing.setFromEuler(angles.set(.058*reach-counter*shoulderMotion.z,
+          .01*reach,counter*shoulderMotion.x-.018*reach))
+        hand.quaternion.premultiply(swing)
+        hand.position.sub(elbow.applyQuaternion(swing))
+      }
     },
     dispose() {
       disposed = true

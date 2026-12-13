@@ -163,6 +163,29 @@ test('the thumbnail faces out when opposed and the skin coordinates stay anchore
   hand.dispose()
 })
 
+test('the elbow follows the shoulder while the wrist pivots without stretching', () => {
+  const scene = new THREE.Scene(), hand = createHand(scene)
+  const motion = new THREE.Vector3(36,-20,24)
+  for (const gesture of ['two','thumbs_up','wave']) {
+    function frame(shoulderMotion,emphasis,move=1) {
+      hand.update({cue:{gesture,at:0},now:1800,move,shoulderMotion,emphasis})
+      scene.updateMatrixWorld()
+      const mesh = scene.children[0], {position} = mesh.geometry.attributes
+      const elbow = new THREE.Vector3(), point = elbow.clone()
+      for (let i=0;i<24;i++) elbow.add(point.fromBufferAttribute(position,i))
+      elbow.divideScalar(24).applyMatrix4(mesh.matrixWorld)
+      return {elbow,wrist:mesh.position.clone(),length:elbow.distanceTo(mesh.position)}
+    }
+    const start = frame(new THREE.Vector3(),0), shifted = frame(motion,0), accented = frame(motion,1)
+    assert.ok(shifted.elbow.distanceTo(start.elbow.clone().add(motion))<.001)
+    assert.ok(shifted.wrist.x>start.wrist.x && shifted.wrist.x<start.wrist.x+motion.x)
+    assert.ok(accented.elbow.distanceTo(shifted.elbow)<.001 && accented.wrist.z>shifted.wrist.z)
+    for (const pose of [shifted,accented]) assert.ok(Math.abs(pose.length-start.length)<.001)
+    assert.deepEqual(frame(motion,1,0),frame(new THREE.Vector3(),0,0))
+  }
+  hand.dispose()
+})
+
 test('the optional skin loads off the render path and late uploads are discarded', async t => {
   const idle = [], uploads = [], disposed = []
   const renderer = {initTexture:map=>uploads.push(map)}

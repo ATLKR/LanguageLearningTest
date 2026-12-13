@@ -22,6 +22,7 @@ const mock = `
       globalThis.mouthVisible = scene.children[1].visible
       globalThis.shade = scene.children[1].geometry.attributes.exposure
       globalThis.handVisible = !!scene.children[2]?.visible
+      globalThis.wrist = scene.children[2]?.position.clone()
     }
   }`
 const hooks = registerHooks({
@@ -200,3 +201,19 @@ assert.ok((await pose(cue('nod'), false, 160))[3] < (await pose({}, false, 160))
 assert.deepEqual(await pose(cue('curious'), true), await pose({}, true))
 await pose({cue:{expression:'smile',gesture:'wave',at:0}})
 assert.equal(handVisible, true)
+
+// The viewer-left shoulder drives the tutor's right arm through a turn.
+const sign = {cue:{gesture:'two',at:0}}
+const quiet = await pose(sign)
+const wristX = wrist.x
+const response = await pose({...sign,userVoice:.4})
+const travel = wrist.x-wristX
+assert.ok(travel>0 && travel<response[7]-quiet[7])
+await pose({...sign,mode:'calm'})
+const quietWrist = wrist.x
+await pose({...sign,userVoice:.4,mode:'calm'})
+assert.ok(wrist.x>quietWrist && wrist.x-quietWrist<travel)
+await pose(sign,true)
+const fixed = wrist
+await pose({...sign,userVoice:.4,speaking:true,volume:.8},true)
+assert.deepEqual(wrist,fixed)

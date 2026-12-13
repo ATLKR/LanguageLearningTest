@@ -197,6 +197,12 @@ export async function createCamille(canvas) {
   }
   scene.add(mouth)
   const hand = createHand(scene, renderer)
+  // Fitted right shoulder on Camille's mesh (viewer left). Its neutral frame
+  // includes the same camera offset as pose(), even when the head is still.
+  const shoulderIndex = 520
+  const shoulder = points[shoulderIndex], shoulderMotion = new THREE.Vector3()
+  const shoulderRest = new THREE.Vector3(shoulder.x+camera.position.x*shoulder.z/distance,
+    shoulder.y+camera.position.y*shoulder.z/distance,shoulder.z)
   const resize = new ResizeObserver(() => {
     if (!canvas.clientHeight) return
     camera.aspect = canvas.clientWidth / canvas.clientHeight
@@ -371,7 +377,8 @@ export async function createCamille(canvas) {
         inner.needsUpdate = true
         shade.needsUpdate = true
       }
-      hand.update({cue,now,move,mode})
+      shoulderMotion.fromBufferAttribute(position,shoulderIndex).sub(shoulderRest)
+      hand.update({cue,now,move,mode,shoulderMotion,emphasis})
       renderer.render(scene,camera)
       return !!gpu
     },
