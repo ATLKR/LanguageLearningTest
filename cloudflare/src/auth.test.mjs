@@ -51,9 +51,18 @@ test("issuer controls token expiry and the signed browser session outlives one w
     return new Response(null, { status: 204 });
   } }) };
   env.GEMINI_API_KEY = "fixture";
+  env.OPENAI_API_KEY = "fixture";
+  const fast = "/api/live?provider=openai&gpu=0&continuous=1&check=astra-fast-once";
+  assert.equal((await send(fast)).status, 403);
   assert.equal((await send("/api/diagnostics")).status, 403);
   assert.equal((await send(stop, "POST")).status, 403);
   env.OWNER_SUB = "owner";
+  assert.equal((await send(fast, "GET", "https://other.example")).status, 403);
+  for (const invalid of [fast + "&resume=1", fast + "&room=" + room, fast + "&check=astra-fast-once",
+    fast.replace("openai", "gemini"), fast.replace("gpu=0", "gpu=1"), fast.replace("continuous=1", "continuous=0"),
+    fast.replace("astra-fast-once", "other"), fast + "&service_tier=fast"]) {
+    assert.equal((await send(invalid)).status, 400);
+  }
   assert.equal((await send(stop, "POST", "https://other.example")).status, 403);
   assert.equal((await send(stop)).status, 405);
   assert.equal((await send("/api/live/stop?room=x", "POST")).status, 400);
@@ -65,7 +74,8 @@ test("issuer controls token expiry and the signed browser session outlives one w
   assert.equal((await send(open + "&resume=1")).status, 204);
   assert.equal((await send(stop, "POST")).status, 204);
   assert.equal((await send("/api/diagnostics")).status, 204);
-  assert.equal(calls.length, 3);
+  assert.equal((await send(fast)).status, 204);
+  assert.equal(calls.length, 4);
   for (const req of calls) {
     assert.equal(req.headers.get("x-lesson-sub"), "owner");
     assert.equal(req.headers.has("cookie"), false);

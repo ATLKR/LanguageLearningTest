@@ -67,6 +67,25 @@ test("a static camera frame is sent once, and only known nonnegative usage count
   assert.deepEqual(safe, { event: "astra.http", stage: "completed", status: 200 });
 });
 
+test("Fast changes only the request tier and logs validated processing and effective tier", async t => {
+  const log = t.mock.method(console, "log", () => {});
+  const request = t.mock.method(globalThis, "fetch");
+  for (const [tier, ms, actual, measured] of [["fast", "125", "fast", 125], ["priority", "0", "priority", 0],
+    ["default", "private", "default"], ["private", "123ms", "unknown"], [undefined, "-3", "unknown"]]) {
+    request.mock.mockImplementation(async () => Response.json({
+      status: "completed", service_tier: tier, output: [call],
+    }, { headers: { "openai-processing-ms": ms } }));
+    if (!request.mock.callCount()) await understand(turn);
+    await understand({ ...turn, fastCheck:true });
+    const body = index => JSON.parse(request.mock.calls.at(index).arguments[1].body);
+    assert.deepEqual(body(-1), { ...body(0), service_tier:"fast" });
+    const [{ durationMs, ...fields }] = log.mock.calls.at(-1).arguments;
+    assert.deepEqual(fields, { event:"astra.http", stage:"completed", status:200,
+      requestedTier:"fast", serviceTier:actual, ...(measured !== undefined && { processingMs:measured }) });
+  }
+  assert.equal(request.mock.callCount(), 6);
+});
+
 test("a hosted search that returns a final answer needs no second API call", async t => {
   const request = t.mock.method(globalThis, "fetch", async () => Response.json({ status: "completed", output: [
     { type: "web_search_call", status: "completed", action: { sources: [{ url: "https://example.com/" }] } },

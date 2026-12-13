@@ -8,7 +8,7 @@ const SILENCE = btoa("\0".repeat(2560)); // 80 ms, mono PCM16 at 16 kHz
 const QUIET_BYTES = 1200 * 32; // 1.2 seconds at 16 kHz PCM16
 
 // The browser sends paced 16 kHz PCM. Only Astra sees learner media on the OpenAI path.
-export async function openVoice(env, provider, emit, continuous = false, attached = () => true) {
+export async function openVoice(env, provider, emit, continuous = false, attached = () => true, fastCheck = false) {
   const gpt = provider === "openai";
   const key = gpt ? env.OPENAI_API_KEY : provider === "gemini" && env.GEMINI_API_KEY;
   let socket, deadline, clock, drain, waiting, quietTimer;
@@ -20,6 +20,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   let camera = false, lastFrame = -Infinity, mode = "conversation";
   const frames = [], history = [], samples = [];
   let recording = false, recorded = 0, clipped = false, request, reading;
+  let checkUsed = false, checkPackets = 0;
 
   function setMode(next) {
     if (!modes.includes(next)) return false;
@@ -65,6 +66,10 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     if (!recording || closed) return;
     recording = false;
     if (!samples.length) return;
+    if (fastCheck) {
+      if (checkUsed) return fail("한 번만 점검할 수 있어요.");
+      checkUsed = true;
+    }
     const pausedAt = Date.now();
     const audio = btoa(samples.splice(0).join(""));
     const current = request = new AbortController();
@@ -72,8 +77,11 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     emit({ type: "thinking", active: true });
     try {
       const recent = frames.filter(f => Date.now() - f.at < 5000).map(f => f.data);
+      if (fastCheck && (!recent.length || recent.some(frame => frame !== recent[0]))) {
+        return fail("고정된 점검용 화면이 필요해요.");
+      }
       const result = await understand({ key, instructions: teacher, audio, frames: recent,
-        mode, history, signal: current.signal });
+        mode, history, signal: current.signal, fastCheck });
       if (closed || request !== current) return;
       setMode(result.mode);
       caption("user", result.transcript);
@@ -326,7 +334,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   function receive(event) {
     if (gpt && event.type === "session.closed") {
       clearTimeout(drain);
-      if (!closed && ready && !event.error && event.reason === "expired") return renew();
+      if (!fastCheck && !closed && ready && !event.error && event.reason === "expired") return renew();
       socket.close(1000);
       return fail("음성 세션이 종료됐습니다.");
     }
@@ -510,6 +518,8 @@ Speak only your reply to the learner in the language they request. For example, 
       if (!(buffer instanceof ArrayBuffer) || !buffer.byteLength || buffer.byteLength > 32000 || buffer.byteLength % 2) {
         return fail("마이크 음성 형식이 잘못됐습니다.");
       }
+      // A diagnostic WAV is at most 10 s of 40 ms packets plus the client's silent tail.
+      if (fastCheck && (buffer.byteLength !== 1280 || ++checkPackets > 250 + 36)) return fail("점검용 음성 범위를 넘었어요.");
       const bytes = String.fromCharCode(...new Uint8Array(buffer));
       if (!gpt) return send({ realtimeInput: { audio: { data: btoa(bytes), mimeType: "audio/pcm;rate=16000" } } });
       samples.push(bytes);

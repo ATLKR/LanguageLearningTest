@@ -6,6 +6,12 @@ import { talk } from "./talk.js";
 
 export const ROOM = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/;
 const REJOIN_MS = 10 * 60000;
+const CHECK_END = Date.parse("2026-12-14T00:00:00Z");
+
+export function isFastCheck(params) {
+  return params.size === 4 && params.get("check") === "astra-fast-once" &&
+    params.get("provider") === "openai" && params.get("gpu") === "0" && params.get("continuous") === "1";
+}
 
 // One object for the personal tutor. Only a confirmed creation may be released.
 export class Lesson {
@@ -33,6 +39,9 @@ export class Lesson {
     const gpu = searchParams.get("gpu") === "1";
     const continuous = searchParams.get("continuous") === "1";
     const sub = request.headers.get("x-lesson-sub");
+    const fastCheck = searchParams.has("check");
+    if (fastCheck && (!sub || pathname !== "/api/live" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket" ||
+        !isFastCheck(searchParams))) return new Response(null, { status: 403 });
     if (pathname === "/api/diagnostics") {
       if (!sub || request.method !== "GET") return new Response(null, { status: 403 });
       const lease = await this.storage.get("lease");
@@ -63,6 +72,25 @@ export class Lesson {
     if (this.busy) return new Response("Session active", { status: 409 });
     if (room !== null && (!gpu || !continuous || !ROOM.test(room))) return new Response(null, { status: 400 });
     this.busy = true;
+    if (fastCheck) {
+      // Spend before connecting either provider. Never re-arm on failure, disconnect or restart.
+      try {
+        const kv = this.storage.kv;
+        if (Date.now() >= CHECK_END || kv.get("astra-fast-once") !== undefined) {
+          this.busy = false;
+          return new Response(null, { status: 410 });
+        }
+        kv.put("astra-fast-once", true);
+        await this.storage.sync();
+        if (Date.now() >= CHECK_END) {
+          this.busy = false;
+          return new Response(null, { status: 410 });
+        }
+      } catch {
+        this.busy = false;
+        return new Response(null, { status: 503 });
+      }
+    }
     const holder = gpu ? {} : null;
     let closed = false, voice, provision, sealed, finishing, releasing;
     let expires, deadline, renew, renewing;
@@ -71,6 +99,7 @@ export class Lesson {
     this.log("lesson.start", { gpu, continuous });
     // talk owns the model connection. It sees one channel across phone sockets.
     const client = new class extends EventTarget {
+      get fastCheck() { return fastCheck; }
       get readyState() { return closed ? 3 : 1; }
       get bufferedAmount() { return socket?.bufferedAmount || 0; }
       get detached() { return !socket; }
@@ -303,6 +332,7 @@ export class Lesson {
         lost();
       }
     };
+    if (fastCheck) deadline = setTimeout(finish, Math.min(45000, CHECK_END - Date.now()));
     const response = attach(false);
     this.ctx.waitUntil((async () => {
       if (gpu) await prepare();
