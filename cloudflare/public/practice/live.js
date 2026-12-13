@@ -5,6 +5,7 @@ let active, parked, scene, preview, speed = 1
 const roomKey = 'camille.room'
 
 function fallback() {
+  active?.check?.clip?.stop()
   $('screen').classList.remove('live3d')
   const previous = scene
   scene = null
@@ -187,6 +188,7 @@ function stop(message, replaced = false) {
   if (!s) return
   if (s.check) {
     const q = s.check
+    q.clip?.stop()
     clearVideo(s)
     clearInterval(q.timer)
     q.pcm = q.image = null
@@ -454,6 +456,7 @@ function interrupt(s) {
   s.nextUser = s.nextTutor = false
   s.cue = s.pendingCue = null
   if (s.check) {
+    if (s.check.clip?.started) s.check.clip.stop()
     s.check.first = null
     s.check.samples = s.check.reply.length = 0
     s.check.played = s.timedFrames = s.lateFrames = 0
@@ -472,6 +475,10 @@ $('cut').onclick = () => {
     return interrupt(s)
   }
   if (!s?.sources.size && !s?.turn) return
+  cutReply(s)
+}
+
+function cutReply(s) {
   if (!s.replay && s.turn) {
     send(s, 'interrupt')
     s.skipTurn = true
@@ -538,6 +545,7 @@ function micPacket(s, data) {
     q.pause = null
   }
   if (bargeIn) {
+    if (s.provider === 'gemini') return cutReply(s)
     if (!s.replay) {
       send(s, 'interrupt')
       s.quietUntil = now + .2
@@ -670,7 +678,7 @@ function watchVideo(s, start) {
   s.lastRAF = s.ctx.currentTime
   let lastWake
   function wake() {
-    if (active !== s || !s.gpu || !s.sources.size || s.replay || document.hidden) return
+    if (active !== s || !s.sources.size || s.replay || document.hidden || (!s.gpu && !scene)) return
     if (soundBlocked(s)) {
       s.resumeVideo = wake
       lastWake = undefined
@@ -693,7 +701,7 @@ function watchVideo(s, start) {
 function animate() {
   requestAnimationFrame(animate)
   const s = active
-  if (s?.gpu && s.sources.size) {
+  if (s?.sources.size && !s.replay) {
     s.lastRAF = s.ctx.currentTime
     if (s.check) frameGap(s)
   }
@@ -746,6 +754,8 @@ function draw(s, recovered) {
   try {
     const rendered = scene?.update({ speaking, listening:!s || !s.muted, volume, vowel, userVoice, pose:s?.pose?.data, mode:s?.mode,
       heldPose:s?.pose?.counted, thinking:!!s?.thinking, resumed:performance.now() < s?.resumedUntil, cue:s ? s.cue : preview })
+    // false is a rendered basic frame. A skipped paint returns undefined.
+    if (typeof rendered === 'boolean' && s?.check?.clip?.started) s.check.clip.requestFrame()
     if (rendered === true && s?.pose && !s.pose.counted) {
       s.pose.counted = true
       if (s.check) {
@@ -764,7 +774,7 @@ function play(s, buf, id, arrival) {
   src.connect(s.meter)
   const now = s.ctx.currentTime
   const start = Math.max(s.next, now + (s.sources.size ? .005 : (s.gpu && !s.replay ? .22 : .06)))
-  if (s.gpu && !s.replay && !s.sources.size) {
+  if (!s.replay && !s.sources.size && (s.gpu || (scene && !matchMedia('(prefers-reduced-motion: reduce)').matches))) {
     if (s.check) s.check.frames.last = start
     watchVideo(s, start)
   }
@@ -784,7 +794,10 @@ function play(s, buf, id, arrival) {
     // Preserve scheduling order. Only publish after all sources have ended.
     q.samples += buf.length
     if (q.samples <= s.rate * 10) q.reply.push(buf)
-    else q.reply.length = 0
+    else {
+      q.reply.length = 0
+      q.clip?.stop()
+    }
   }
   if (s.pendingCue && !s.replay) {
     // Let the face anticipate the first spoken sound by up to two 40 ms frames.
@@ -804,6 +817,7 @@ function play(s, buf, id, arrival) {
   }
   if (s.gpu && id != null) s.anchors.set(id, start)
   src.start(start)
+  if (reply) s.check.clip?.include(src)
   s.sources.add(src)
   s.next = start + buf.duration / speed
 }
@@ -874,8 +888,9 @@ function receive(s, msg) {
     }
     case 'interrupt':
       if (!msg.ack) {
+        // A local cut already stopped playback. Keep any learner captions since then.
+        if (!s.skipTurn) interrupt(s)
         s.skipTurn = false
-        interrupt(s)
       }
       break
     case 'caption': {
@@ -986,6 +1001,12 @@ async function prepareCheck(q, file) {
 
 function clearCheckResult() {
   $('qualityResult').textContent = ''
+  $('clipStatus').textContent = ''
+  const clip = $('saveClip')
+  clip.hidden = true
+  if (clip.href) URL.revokeObjectURL(clip.href)
+  clip.removeAttribute('href')
+  clip.download = ''
   const link = $('saveReply'), player = $('replyAudio')
   if (!link.href) return
   $('checkReply').hidden = true
@@ -998,8 +1019,68 @@ function clearCheckResult() {
 }
 
 $('saveReply').onclick = () => { $('saveReply').download = 'camille-reply-' + Date.now() + '.wav' }
+$('saveClip').onclick = () => { $('saveClip').download = 'camille-reply-' + Date.now() + '.webm' }
 
-function showCheckReply({check:{reply, samples}, rate}) {
+// Prepare tracks before the reply, but start only for a scheduled tutor buffer.
+// The camera and the prompt are never connected to either track.
+function prepareClip({check:q, ctx}) {
+  if (!scene || !globalThis.MediaRecorder) return
+  let video, sound, recorder, timer, keep, delayed, bytes = 0
+  const chunks = []
+  const stop = (wav = '') => {
+    q.clip = null
+    clearTimeout(timer)
+    keep = wav
+    delayed = q.frames.gap > maxFrameLag
+    try { if (recorder?.state === 'recording') recorder.stop() } catch { keep = '' }
+    video?.stop()
+    sound?.stop()
+    if (!keep) chunks.length = 0
+  }
+  try {
+    const mimeType = ['video/webm;codecs=vp8,opus','video/webm'].find(t => MediaRecorder.isTypeSupported(t))
+    if (!mimeType) return
+    const manual = !!globalThis.CanvasCaptureMediaStreamTrack?.prototype.requestFrame
+    video = $('camille3d').captureStream(manual ? 0 : 30).getVideoTracks()[0]
+    const bus = ctx.createMediaStreamDestination()
+    sound = bus.stream.getAudioTracks()[0]
+    recorder = new MediaRecorder(new MediaStream([video,sound]), {mimeType, videoBitsPerSecond:1600000})
+    recorder.onerror = () => stop()
+    recorder.ondataavailable = ({data}) => {
+      if (!q.clip && !keep) return
+      bytes += data.size
+      if (bytes > 5 * 1024 * 1024) return stop()
+      if (data.size) chunks.push(data)
+    }
+    recorder.onstop = () => {
+      if (q.clip) return stop()
+      // A new check, navigation, or ordinary lesson revokes the companion WAV.
+      if (!keep || !chunks.length || document.hidden || $('saveReply').href !== keep) return
+      $('saveClip').href = URL.createObjectURL(new Blob(chunks, {type:'video/webm'}))
+      $('saveClip').hidden = false
+      $('clipStatus').textContent = delayed ? '화면 갱신이 지연돼 일부 장면이 빠졌을 수 있어요. ' : ''
+    }
+    q.clip = {
+      stop,
+      requestFrame() {
+        try { if (manual) video.requestFrame() } catch { stop() }
+      },
+      include(source) {
+        try {
+          source.connect(bus)
+          if (this.started) return
+          this.started = true
+          recorder.start(500)
+          // 10 s of reply plus scheduling lead and a short inter-phrase gap.
+          timer = setTimeout(() => stop(),12000)
+        } catch { stop() }
+      }
+    }
+  } catch { stop() }
+}
+
+function showCheckReply({check, rate}) {
+  const {reply, samples} = check
   if (document.hidden || !reply.length) return
   // Rebuild PCM16 from completed tutor buffers only, at the provider's original speed.
   const bytes = new Uint8Array(44 + samples * 2)
@@ -1023,6 +1104,10 @@ function showCheckReply({check:{reply, samples}, rate}) {
   }
   $('replyAudio').src = $('saveReply').href = URL.createObjectURL(new Blob([bytes], {type:'audio/wav'}))
   $('checkReply').hidden = false
+  if (check.makeClip) {
+    $('clipStatus').textContent = '영상이 준비되지 않으면 WAV로 확인해 주세요.'
+    check.clip?.stop($('saveReply').href)
+  }
 }
 
 function finishCheck(s) {
@@ -1032,6 +1117,7 @@ function finishCheck(s) {
 
 function runCheck(s) {
   const q = s.check
+  if (q.makeClip) prepareClip(s)
   s.wait = setTimeout(() => { if (active === s) stop('점검 제한 시간 45초가 지났어요.') }, 45000)
   $('cameraNote').textContent = '합성 영상 · ' + q.shape + ' · 카메라 꺼짐'
   s.muted = false
@@ -1067,6 +1153,8 @@ $('check').onclick = () => {
 async function start(saved, file) {
   $('diagnostics').open = false
   $('sample').value = ''
+  const makeClip = !!file && $('makeClip').checked
+  $('makeClip').checked = false
   clearCheckResult()
   $('check').disabled = true
   const gpu = !!saved?.room || $('gpu').checked
@@ -1075,7 +1163,7 @@ async function start(saved, file) {
   const s = active = {
     provider:saved?.provider || choice().value, room, noiseWindow:[],
     attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started,
-    gpu, check:file ? {gpu, gestures:new Set(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
+    gpu, check:file ? {gpu, makeClip, gestures:new Set(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
     muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
     timedFrames:0, lateFrames:0, level:0,
     next:0, input:0, output:0, noise:.003, overlap:[], quietUntil:0, silent:!!file || (saved?.silent ?? $('startMuted').checked)
@@ -1100,9 +1188,9 @@ async function start(saved, file) {
     s.playback.connect(s.ctx.destination)
     s.pcm = new Float32Array(s.meter.fftSize)
     s.bins = new Uint8Array(s.meter.frequencyBinCount)
-    if (s.gpu) s.ctx.onstatechange = () => {
+    s.ctx.onstatechange = () => {
       if (s.ctx.state === 'running') s.resumeVideo?.()
-      audioReady(s)
+      if (s.gpu) audioReady(s)
     }
     if (s.check) {
       s.wait = setTimeout(() => { if (active === s) stop('점검 오디오를 준비하지 못했어요.') }, 10000)

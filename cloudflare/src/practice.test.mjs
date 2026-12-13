@@ -32,7 +32,7 @@ class AudioContext {
     return {duration:n/rate, length:n, getChannelData:() => pcm};
   }
   createBufferSource() {
-    return {playbackRate:{}, connect:noop, start(t){ this.at = t; played.push(this); }, stop(){ this.stopped = true; }};
+    return {playbackRate:{}, connect(node){ this.output = node; }, start(t){ this.at = t; played.push(this); }, stop(){ this.stopped = true; }};
   }
 }
 class WebSocket {
@@ -118,6 +118,15 @@ frame();
 assert.equal(pose, undefined);
 assert.equal(cue, null);
 ws.emit("caption", {role:"user",text:"Bonjour"});
+// Old tutor packets may outlive the debounce. A provider interruption can replace end.
+ws.emit("caption", {role:"tutor",text:"stale"});
+ws.emit("cue",{gesture:"wave"});
+ws.emit("audio",audio);
+frame();
+assert.equal(played.length,2);
+assert.equal(ui.tutor.textContent,"");
+assert.equal(cue,null);
+ws.emit("interrupt");
 ws.emit("audio", {...audio,id:3});
 ws.emit("interrupt", {ack:true});
 assert.equal(ui.user.textContent, "Bonjour");
@@ -135,8 +144,12 @@ ws.emit("audio", {...audio,id:4});
 mic(2600);
 assert.ok(played[3].stopped);
 assert.equal(ws.sent.at(-1), "interrupt");
-ctx.currentTime += .3;
+ws.emit("interrupt",{ack:true});
+ws.emit("end");
+ws.emit("caption",{role:"tutor",text:"Salut"});
 ws.emit("audio", {...audio,id:5});
+assert.equal(ui.tutor.textContent,"Salut");
+assert.equal(played.length,5);
 ctx.currentTime = played[4].at + .14;
 ws.emit("frames", {id:5, frames:[btoa("d")], fps:25});
 frame();
@@ -509,12 +522,14 @@ for (provider.value of ["gemini", "openai"]) {
   assert.equal(ws.sent.filter(e => e === "speech").length,provider.value === "openai" ? 1 : 0);
   packets(26,0);
   ctx.currentTime += .4;
+  ws.emit("end");
   ws.emit("audio", {...audio,id:2});
   packets(3,6300);
   assert.ok(played.at(-1).stopped);
   assert.equal(ws.sent.at(-1),"interrupt");
   packets(26,0);
   ctx.currentTime += .4;
+  ws.emit("end");
   ws.emit("audio",{...audio,id:3});
   packets(3,2200);
   assert.ok(ctx.level < 1);
@@ -522,6 +537,22 @@ for (provider.value of ["gemini", "openai"]) {
   assert.ok(played.at(-1).stopped);
   assert.equal(ctx.level,1);
   assert.equal(ws.sent.at(-1),"interrupt");
+  if (provider.value === "gemini") {
+    // Stopping queued audio after end must not interrupt the following turn.
+    ws.emit("end");
+    packets(3,0);
+    ws.emit("audio",audio);
+    ws.emit("end");
+    const queued = played.at(-1);
+    packets(3,6300);
+    assert.ok(queued.stopped);
+    assert.equal(ws.sent.at(-1),"pcm");
+    ws.emit("caption",{role:"tutor",text:"Bonjour"});
+    ws.emit("audio",audio);
+    assert.notEqual(played.at(-1),queued);
+    assert.equal(ui.tutor.textContent,"Bonjour");
+    played.at(-1).onended();
+  }
   // A learner's syllables can be separated by 80 ms gaps. Keep the onset in the 8-packet pre-roll.
   ws.emit("end");
   packets(20,3800);
@@ -815,6 +846,31 @@ assert.match(ui.qualityResult.textContent,/고유 프레임 2.*수신 46.*지연
   assert.equal(draws,4);
   ui.finish.onclick();
   visible(true);
+  // Basic (non-GPU) speech needs the same fallback when rAF stalls.
+  ui.gpu.checked=false;
+  let basicDraws=0;
+  browser.submitPose=()=>{basicDraws++;return false};
+  vm.runInContext("scene.update = submitPose",browser);
+  ui.setup.onchange();
+  await ui.begin.onclick();
+  ws.emit("ready",{gpu:false,rate:16000});
+  ws.emit("audio",audio);
+  const basic=played.at(-1);
+  assert.equal(basic.at,.06);
+  ctx.currentTime=.06;
+  frame();
+  ctx.currentTime=.09;
+  assert.equal(typeof wake,"function");
+  fire();
+  assert.equal(basicDraws,1); // normal paint callbacks win
+  ctx.currentTime=.15;
+  fire();
+  assert.equal(basicDraws,2);
+  assert.ok(delay>=40);
+  basic.onended();
+  assert.equal(wake,undefined);
+  ui.finish.onclick();
+  ui.gpu.checked=true;
   browser.setTimeout = setTimeout;
   browser.clearTimeout = clearTimeout;
 }
@@ -881,6 +937,106 @@ assert.equal(ws.sent.filter(t => t==="stop").length,1);
 assert.match(ui.qualityResult.textContent,/^점검 실패 · Astra 응답을 받지 못했어요\./);
 assert.equal(ui.saveReply.href,undefined);
 assert.doesNotMatch(ui.qualityResult.textContent,/재생 예약|제한 시간|마쳤어요/);
+// Only a one-shot, explicitly opted-in synthetic answer may be recorded.
+{
+  const recordings = [], tracks = [];
+  const track = kind => {
+    const t = {kind,stop(){this.stopped=true}};
+    tracks.push(t);
+    return t;
+  };
+  let requested=0;
+  browser.CanvasCaptureMediaStreamTrack=class {requestFrame(){requested++}};
+  ui.camille3d.captureStream = rate => {
+    assert.equal(rate,0);
+    return {getVideoTracks:()=>[Object.assign(track("avatar"),{requestFrame(){requested++}})]};
+  };
+  ui.saveClip.removeAttribute = ui.saveReply.removeAttribute;
+  AudioContext.prototype.createMediaStreamDestination = () => ({stream:{getAudioTracks:()=>[track('reply')]}});
+  browser.MediaStream = class { constructor(items){this.items=items} };
+  browser.MediaRecorder = class {
+    static isTypeSupported(type){return type==="video/webm;codecs=vp8,opus"}
+    state = "inactive";
+    constructor(stream,{mimeType}) {
+      assert.deepEqual(Array.from(stream.items,t=>t.kind),["avatar","reply"]);
+      this.mimeType=mimeType;
+      recordings.push(this);
+    }
+    start(){this.state="recording"}
+    stop(){this.state="inactive"}
+    flush(){
+      this.ondataavailable?.({data:new Blob(["clip"])});
+      this.onstop?.();
+    }
+  };
+  const probe=async(enabled=true)=>{
+    select();
+    ui.makeClip.checked=enabled;
+    await ui.check.onclick();
+    ws.emit("ready",{gpu:false,rate:16000});
+    assert.equal(ui.makeClip.checked,false);
+    const rec = recordings.at(-1);
+    if(enabled) {
+      ws.emit("audio",audio);
+      assert.equal(rec.state,"inactive"); // no greeting
+      assert.equal(played.at(-1).output.stream,undefined);
+      played.at(-1).onended();
+      ws.emit("end");
+    }
+    for(let i=0;i<40;i++)packet();
+    const at=ctx.currentTime;
+    ws.emit("audio",{data:btoa("\xff\x7f".repeat(3200))});
+    assert.equal(played.at(-1).at,at+.06);
+    if (enabled) {
+      assert.equal(rec.state,"recording");
+      assert.ok(played.at(-1).output.stream);
+    }
+    return rec;
+  };
+  const finish=()=>{ws.emit("end");played.at(-1).onended()};
+  await probe(false);
+  finish();
+  assert.equal(tracks.length,0);
+  const rec=await probe();
+  vm.runInContext("scene.update = () => undefined",browser);
+  frame();
+  assert.equal(requested,0);
+  vm.runInContext("scene.update = () => false",browser);
+  frame();
+  assert.equal(requested,1);
+  finish();
+  assert.equal(rec.state,"inactive");
+  assert.equal(ui.saveClip.href,undefined);
+  rec.flush();
+  const clip=ui.saveClip.href;
+  assert.ok(resolveObjectURL(clip).type.startsWith("video/webm"));
+  assert.ok(resolveObjectURL(ui.saveReply.href));
+  ui.saveClip.onclick();
+  assert.match(ui.saveClip.download,/^camille-reply-\d{13}\.webm$/);
+  const stale=await probe();
+  assert.equal(resolveObjectURL(clip),undefined);
+  finish();
+  ui.makeClip.checked=true;
+  ui.startMuted.checked=true;
+  ui.setup.onchange();
+  await ui.begin.onclick();
+  ws.emit("ready",{gpu:false,rate:16000});
+  ws.emit("audio",audio);
+  stale.flush();
+  assert.equal(recordings.length,2);
+  assert.equal(ui.saveClip.href,undefined);
+  ui.finish.onclick();
+  for (const cancel of [()=>ws.emit("interrupt"),()=>visible(false),()=>limit(),r=>r.onerror(),r=>r.ondataavailable({data:{size:9e6}})]) {
+    const r=await probe();
+    cancel(r);
+    r.flush();
+    assert.equal(r.state,"inactive");
+    assert.equal(ui.saveClip.href,undefined);
+    assert.ok(tracks.every(t=>t.stopped));
+    ui.finish.onclick();
+    visible(true);
+  }
+}
 wav.fill(0,44);
 select();
 await ui.check.onclick();

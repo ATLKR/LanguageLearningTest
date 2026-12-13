@@ -134,10 +134,13 @@
         <label for="sample">색과 모양을 묻는 합성 WAV 파일 · 최대 10초, 16kHz 모노 PCM 16비트</label>
         <input id="sample" type="file" accept=".wav,audio/wav" autocomplete="off">
         <p id="qualityNote">시작하면 선택한 모델에 파일의 음성과 무작위 도형 이미지 한 종류를 보내요. 마이크와 카메라는 켜지 않아요. API 요금이 발생하고 정밀 립싱크를 선택하면 Colab 단위도 사용해요. 10초 이내의 답변은 여기서 다시 들을 수 있어요. 화면을 벗어나면 점검이 끝나고 결과와 재생 링크가 지워져요.</p>
+        <label class="toggle">이번 점검의 답변 영상 만들기<input id="makeClip" type="checkbox" autocomplete="off" aria-describedby="clipNote"></label>
+        <p id="clipNote">Camille의 얼굴과 답변 음성만 이 기기에서 최대 10초까지 WebM으로 만들어요. 녹화 중 화면이 느려질 수 있어요.</p>
         <button id="check" type="button" aria-describedby="qualityNote" disabled>점검 시작 (유료)</button>
         <p id="qualityResult" role="status"></p>
         <section id="checkReply" hidden>
           <p>점검 답변 다시 듣기 · <a id="saveReply" download>답변 WAV 다운로드</a></p>
+          <p role="status"><span id="clipStatus"></span><a id="saveClip" download hidden>답변 영상 WebM 다운로드</a></p>
           <audio id="replyAudio" controls preload="none" aria-label="점검 답변 다시 듣기" style="max-width:100%"></audio>
         </section>
       </fieldset>
