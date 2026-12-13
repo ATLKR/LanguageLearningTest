@@ -427,6 +427,7 @@ function interrupt(s) {
   s.chunks.length = s.video.length = 0
   s.next = s.output = 0
   s.turn = s.replay = false
+  s.nextUser = s.nextTutor = false
   s.pose = s.cue = s.pendingCue = null
   if (s.check) {
     s.check.delay = null
@@ -703,6 +704,7 @@ function receive(s, msg) {
       s.thinking = msg.active
       if (s.thinking) {
         $('avatarStatus').hidden = true
+        s.nextUser = s.nextTutor = false
         $('user').textContent = $('tutor').textContent = ''
         $('sources').hidden = true
       }
@@ -751,9 +753,17 @@ function receive(s, msg) {
       break
     case 'caption': {
       if (!['user','tutor'].includes(msg.role) || (msg.role === 'tutor' && (s.skipTurn || now < s.quietUntil))) break
-      if (msg.role === 'user' && $('tutor').textContent && !s.turn) {
-        $('user').textContent = $('tutor').textContent = ''
+      // ponytail: without transcript turn IDs, append late fragments through
+      // queued playback unless a new PCM packet has reopened the stream.
+      const queuedTail = !s.turn && s.sources.size
+      if (msg.role === 'user' && s.nextUser && !queuedTail) {
+        s.nextUser = false
+        $('user').textContent = ''
         $('sources').hidden = true
+      } else if (msg.role === 'tutor' && s.nextTutor && !queuedTail) {
+        if (s.nextUser) $('user').textContent = ''
+        $('tutor').textContent = ''
+        s.nextUser = s.nextTutor = false
       }
       $(msg.role).textContent += msg.text
       const panel = $('captions')
@@ -794,6 +804,7 @@ function receive(s, msg) {
     }
     case 'end':
       if (!s.sources.size) clearOverlap(s)
+      s.nextUser = s.nextTutor = !!$('tutor').textContent
       s.pendingCue = null
       s.skipTurn = s.turn = false
       controls(s)

@@ -29,7 +29,10 @@ async function pose(input, reduced = false, until = 800) {
   globalThis.performance = { now:() => now }
   globalThis.matchMedia = () => ({ matches:reduced })
   const scene = await createCamille({clientHeight:480})
-  for (now=40; now<=until; now+=40) scene.update({volume:0, vowel:.4, listening:true, ...input})
+  for (now=40; now<=until; now+=40) {
+    const frame = typeof input==='function' ? input(now) : input
+    scene.update({volume:0, vowel:.4, listening:true, ...frame})
+  }
   // A nod lowers the nose relative to the cheeks, even when the torso rises.
   const nod = face.getY(1)-(face.getY(234)+face.getY(454))/2
   return [face.getX(159), face.getY(65), face.getZ(1), nod, face.getY(61),
@@ -37,7 +40,11 @@ async function pose(input, reduced = false, until = 800) {
 }
 const rest = await pose({})
 const blink = await pose({}, false, 2480)
-assert.ok(blink[5] > 0 && blink[5] < rest[5]/2)
+// At contact both lower lids have lifted into the lash transition. Neither
+// mesh crosses over its upper lid, even when the open exposure is hidden.
+for (const gap of [blink[5], face.getY(386)-face.getY(374)]) {
+  assert.ok(gap>0 && gap<9)
+}
 assert.equal((await pose({}, true, 2480))[5], (await pose({}, true))[5])
 assert.ok((await pose({thinking:true}))[0] > rest[0])
 const hearing = await pose({userVoice:.4})
@@ -67,9 +74,24 @@ const gpu = new Uint8Array(523).fill(128)
 gpu[0] = 0
 const talking = await pose({pose:gpu, ...cue('smile')})
 assert.ok(talking[4] > rest[4])
-assert.equal(talking[6], rest[6])
+// A slight change of yaw can round the projected Float32 gap differently.
+assert.ok(Math.abs(talking[6]-rest[6]) < .0001)
 const closed = await pose({speaking:true, pose:gpu, ...cue('surprised')}, false, 400)
 assert.ok(Math.abs(closed[6]) < 1)
+// play() marks speech as scheduled before either the meter or CUDA moves.
+const vowel = gpu.slice()
+vowel[0] = 128
+vowel[17] = 84 // lower lip landmark 14 moves down 22 units
+for (const lead of [0,80]) for (const packet of [undefined,vowel]) {
+  const frame = now => ({speaking:true, ...(now>=lead ? {volume:.16,pose:packet} : {})})
+  const normal = await pose(frame,false,400)
+  const tilt = () => face.getY(234)-face.getY(454)
+  const cheeks = () => (face.getY(206)+face.getY(436))/2-face.getY(1)
+  const level = tilt(), neutralCheeks = cheeks()
+  const reaction = await pose(now => ({...frame(now),...cue('surprised')}),false,400)
+  assert.ok(tilt()>level+60 && cheeks()<neutralCheeks-8 && reaction[5]>normal[5])
+  assert.ok(Math.abs(reaction[6]-normal[6])<1 && shade.array.every(v=>v===1))
+}
 let time = 100
 globalThis.performance = { now:() => time }
 const scene = await createCamille({clientHeight:480})

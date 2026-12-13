@@ -271,7 +271,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       }
       caption("tutor", content.outputTranscription?.text);
       for (const part of content.modelTurn?.parts || []) {
-        if (part.inlineData) output(part.inlineData.data);
+        if (part.inlineData && !part.thought) output(part.inlineData.data);
       }
       if (content.turnComplete) {
         clearTimeout(waiting);
@@ -294,7 +294,9 @@ export async function openVoice(env, provider, emit, continuous = false, attache
         responseModalities: ["AUDIO"],
         speechConfig: { languageCode: "fr-FR", voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } },
       },
-      systemInstruction: { parts: [{ text: teacher + "\nCall set_mode whenever your mode changes, before your next spoken reply. Do not announce or repeat it. Call show_cue once for a requested or useful gesture or expression, otherwise skip it. Camera frames alone never start a conversation." }] },
+      systemInstruction: { parts: [{ text: teacher + `
+Before speaking, silently call set_mode if your mode changes. Silently call show_cue once for a requested or useful gesture or expression, otherwise skip it. These actions happen on screen. Never narrate your plans or how you perform these actions.
+Speak only your reply to the learner in the language they request. For example, if asked in Korean to wave and say goodbye in French, call show_cue for a wave, then say only “Au revoir !” Camera frames alone never start a conversation.` }] },
       tools,
       contextWindowCompression: { slidingWindow: {} },
       sessionResumption: {},

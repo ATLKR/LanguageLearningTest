@@ -172,6 +172,50 @@ assert.equal(played.length, 6);
 ws.emit("end");
 ws.emit("audio", {...audio,id:8});
 assert.equal(played.length, 7);
+ws.emit("end");
+played.at(-1).onended();
+const caption = (role,text) => ws.emit("caption",{role,text});
+const captions = () => [ui.user.textContent,ui.tutor.textContent];
+const received = [];
+for (const order of [null, ["user","tutor"], ["tutor","user"]]) {
+  caption("user","U1");
+  caption("tutor","A1");
+  ws.emit("audio",audio);
+  ws.emit("end");
+  if (order) {
+    played.at(-1).onended();
+    ws.emit("audio",audio);
+    for (const role of order) caption(role,role === "user" ? "U2" : "A2");
+  } else caption("tutor"," tail");
+  received.push(captions());
+  ws.emit("interrupt");
+}
+assert.deepEqual(received,[["U1","A1 tail"],["U2","A2"],["U2","A2"]]);
+// A delayed input transcript can land before the first PCM and after turnComplete.
+ws.emit("caption",{role:"user",text:"Une"});
+ws.emit("caption",{role:"tutor",text:"C'est une "});
+ws.emit("cue",{gesture:"two"});
+ws.emit("caption",{role:"user",text:" pomme"});
+ws.emit("caption",{role:"tutor",text:"pomme verte."});
+ws.emit("audio",audio);
+ws.emit("end");
+ws.emit("caption",{role:"user",text:" ?"});
+assert.equal(ui.user.textContent,"Une pomme ?");
+assert.equal(ui.tutor.textContent,"C'est une pomme verte.");
+played.at(-1).onended();
+mic(2800); mic(2800); mic(2800);
+ws.emit("caption",{role:"user",text:"Et ça ?"});
+ws.emit("caption",{role:"tutor",text:"Une poire."});
+assert.equal(ui.user.textContent,"Et ça ?");
+assert.equal(ui.tutor.textContent,"Une poire.");
+ws.emit("end");
+mic(10); // A quiet learner can be understood even if the local VAD misses them.
+ws.emit("caption",{role:"user",text:"Merci"});
+ws.emit("caption",{role:"tutor",text:"De rien."});
+assert.equal(ui.user.textContent,"Merci");
+assert.equal(ui.tutor.textContent,"De rien.");
+ws.emit("interrupt");
+assert.equal(ui.user.textContent+ui.tutor.textContent,"");
 ui.finish.onclick();
 
 // Camera permission is independent of the microphone. A late grant must close the track.
@@ -565,8 +609,10 @@ for (provider.value of ["gemini","openai"]) {
   assert.equal(ws.sent.filter(t => t === "pcm").length,40);
   assert.equal(ws.sent.includes("pause"),provider.value === "openai");
   assert.equal(ws.sent.at(-1),"end");
+  ws.emit("caption",{role:"tutor",text:"Bon"});
   ws.emit("cue",{gesture:"wave"});
-  ws.emit("caption",{role:"tutor",text:"Bonjour"});
+  if (provider.value === "gemini") ws.emit("caption",{role:"user",text:"Salut"});
+  ws.emit("caption",{role:"tutor",text:"jour"});
   ws.emit("audio",{...audio,id:1});
   const answer = played.at(-1);
   ctx.currentTime = answer.at + .14;

@@ -238,6 +238,23 @@ test("Gemini controls activity manually and delivers multi-part replies", async 
   voice.close();
 });
 
+test("Gemini streams only spoken captions and audio around a silent cue", async t => {
+  const { events, incoming, emit } = service(t);
+  const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true);
+  incoming({ setupComplete: {} });
+  incoming({ serverContent: { outputTranscription: { text: "Une " },
+    modelTurn: { parts: [{ thought: true, text: "private" }, { thought: true, inlineData: {data:"BAA="} }] } } });
+  incoming({ toolCall: { functionCalls: [{ id:"a", name:"show_cue", args:{expression:"smile", gesture:"two"} }] } });
+  incoming({ serverContent: { inputTranscription: { text:"Quoi ?" }, outputTranscription: {text:"pomme."},
+    modelTurn: { parts: [{inlineData:{data:"AgA="}}] }, turnComplete:true } });
+  assert.deepEqual(events, [
+    { type:"ready", rate:24000 }, { type:"caption", role:"tutor", text:"Une " },
+    { type:"cue", expression:"smile", gesture:"two" }, { type:"caption", role:"user", text:"Quoi ?" },
+    { type:"caption", role:"tutor", text:"pomme." }, { type:"audio", data:"AgA=" }, { type:"end" },
+  ]);
+  voice.close();
+});
+
 test("hands-free Gemini interrupts playback, ignores a canceled tail and keeps listening", async t => {
   const { sent, events, incoming, emit } = service(t);
   const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true);

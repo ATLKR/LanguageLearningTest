@@ -63,18 +63,22 @@ const fragmentShader = `
         + patchLight((local.xy-vec2(-22.,45.))/vec2(12.,27.))
         + patchLight((local.xy-vec2(0.,78.))/vec2(32.,9.));
       float hollow = patchLight((local.xy-vec2(-4.,54.))/vec2(19.,21.));
-      shade *= 1.+root*(-.28*hollow + .08*pads);
+      shade *= 1.+root*(-.36*hollow + .11*pads);
       float arc = y-69.+.006*x*x-.10*x+.46*sin(.42*x);
       float life = x-1.-.02*(y-34.)*(y-34.)+.35*cos(.57*y);
       folds = (crease(arc)+.46*crease(arc+.12*x))*patchLight(vec2((x+13.)/17.,0.))
         + crease(y-54.-.25*x-.004*x*x+.53*sin(.29*x))*patchLight(vec2(x/20.,0.))
         + (crease(life)+.33*crease(life-.21*(y-42.)))*patchLight(vec2((y-38.)/17.,0.))
         + .65*crease(y-3.-.006*x*x)*patchLight(vec2(x/16.,0.));
-      shade *= 1.-.16*smoothstep(0.,36.,-y);
+      float wrist = smoothstep(0.,36.,-y);
+      shade *= 1.-vec3(.17,.14,.21)*wrist;
     }
     if (root<1.) {
       // Work in finger coordinates so the creases stay on the joint as it curls.
       float d = 78.*finger.y + .85*finger.x*finger.x;
+      // Soft occlusion between the proximal pads, fading before the first joint.
+      float web = (1.-smoothstep(.09,.31,finger.y))*(1.-root)*finger.x*finger.x;
+      shade *= 1.-.15*web;
       float joint = crease(d-59.6);
       if (finger.w<.5) joint += crease(d-38.6)+.55*crease(d-36.);
       joint *= 1.-finger.x*finger.x;
@@ -85,9 +89,9 @@ const fragmentShader = `
     vec2 plate = vec2(finger.x/.72,(finger.y-.9)/.098);
     float nail = (1.-smoothstep(.78,1.12,dot(plate,plate)))*smoothstep(.55,.8,-finger.z);
     vec3 albedo = tint*(1.+vec3(.045,-.134,-.09)*pads);
-    albedo *= 1.+nail*(vec3(.06,.11,.16)+.4*smoothstep(.936,.961,finger.y));
+    albedo *= 1.+nail*(vec3(.055,.09,.12)+.29*smoothstep(.936,.961,finger.y));
     float lines = folds*smoothstep(.12,.87,finger.z);
-    float specular = (.012+.009*grain+.03*nail)*pow(sheen,18.+9.*grain+18.*nail);
+    float specular = (.006+.006*grain+.023*nail)*pow(sheen,13.+8.*grain+22.*nail);
     gl_FragColor = vec4(albedo*shade*(.951+.098*grain-.16*lines)+specular,1.);
     #include <colorspace_fragment>
   }
@@ -195,7 +199,8 @@ function geometry() {
     arm.forEach(([y,rx,rz],i) => {
       // The palm pivots at the wrist. Keep the elbow on the same side.
       const angle = -wave*smoothstep(-y,0,45)-(up ? .84*smoothstep(-y,-35,54) : 0)
-      const c = cos(angle), s = sin(angle), x = Math.min(0,y)*.16
+      const c = cos(angle), s = sin(angle)
+      const x = Math.min(0,y)*.13 - 8*smoothstep(-y,18,92)
       p.set(c*x-s*y, s*x+c*y, Math.min(0,y)*.07)
       u.set(c,s,0)
       ring(rx,rz,y===0 ? .83 : 1,-1,palm[i])
@@ -211,7 +216,9 @@ function geometry() {
     digits.forEach(([x,y,length,radius,spread,mcp,pip,dip,yaw,depth], i) => {
       const raised = i < counts[gesture]
       const spreadAngle = raised ? (gesture==='two' ? [.22,-.15][i] : spread)*open : 0
-      const bend = raised ? .44*(1-open)+.035+i*.015 + wave*(.08+i*.05) : 1
+      // Raised digits enter relaxed. Their three joint angles add up, so a
+      // half-closed fist here would present the tips end-on during the lift.
+      const bend = raised ? .12*(1-open)+.035+i*.015 + wave*(.08+i*.05) : 1
       const c = cos(spreadAngle), s = sin(spreadAngle)
       const inward = raised ? 0 : sin(yaw), forward = raised ? 1 : cos(yaw)
       u.set(c*forward,-s,-inward)
@@ -295,7 +302,7 @@ function geometry() {
         const d2 = 1+v.lengthSq()
         occlusion += facing/Math.sqrt(d2)*Math.min(1,joint.w*joint.w/d2)
       }
-      const visible = 1-Math.min(.66,.54*occlusion)
+      const visible = 1-Math.min(.68,.63*occlusion)
       color.setXYZ(i,color.getX(i)*visible,color.getY(i)*visible,color.getZ(i)*visible)
     }
     position.needsUpdate = color.needsUpdate = pad.needsUpdate = true
@@ -327,15 +334,18 @@ export function createHand(scene) {
       hand.visible = true
       const rise = move ? smoothstep(t,0,.53)*smoothstep(duration-t,0,.55) : 1
       const up = gesture==='thumbs_up'
-      const open = move && !up ? smoothstep(t,.18,.68)*smoothstep(duration-t,0,.43) : 1
+      const open = move && !up ? smoothstep(t,0,.55)*smoothstep(duration-t,0,.49) : 1
       const wave = gesture==='wave' ? .142*sin(7*t+.38*sin(3.4*t))*move*open : 0
       if (last!==gesture || amount!==open || wave!==lastWave) surface.pose(gesture,open,wave)
       last = gesture
       lastWave = wave
       amount = open
-      if (up) hand.rotation.set(1.1,.39,1.2,'ZXY')
-      else hand.rotation.set(-.055+.28*wave,-.07+.04*move*sin(3*t),.055+wave,'XYZ')
-      hand.position.set((up ? -343 : -386)+100*wave-48*(1-rise),-1300+rise*(up ? 1080 : 888)+move*6*sin(4*t),up ? 290 : 174)
+      // Lift in an arc toward the camera, turning the palm as the wrist rises.
+      const turn = move*(1-rise)
+      if (up) hand.rotation.set(1.1-.10*turn,.39+.15*turn,1.2-.12*turn,'ZXY')
+      else hand.rotation.set(-.055+.28*wave-.095*turn,-.07+.04*move*sin(3*t)-.23*turn,.055+wave-.068*turn,'XYZ')
+      hand.position.set((up ? -343 : -386)+100*wave-48*(1-rise)**2,
+        -1300+rise*(up ? 1080 : 888)+move*6*sin(4*t),(up ? 290 : 174)-110*turn)
     },
     dispose() {
       if (!hand) return

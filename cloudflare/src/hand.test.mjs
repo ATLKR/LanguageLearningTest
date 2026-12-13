@@ -46,7 +46,31 @@ test('gestures stay in the portrait crop through the rise, wrist turns and desce
     const vertices = mesh.geometry.attributes.position
     for (let i=0; i<vertices.count; i++) {
       p.fromBufferAttribute(vertices,i).applyMatrix4(mesh.matrixWorld).project(camera)
+      if (!now || now===3160) assert.ok(p.y < -1,gesture+' pops into the frame')
       if (p.y >= -1) assert.ok(p.x > -.98 && p.x < -.18, gesture+' outside its side of the frame at ' + now)
+    }
+  }
+  hand.dispose()
+})
+
+test('raised digits point up throughout the lift and descent', () => {
+  const scene = new THREE.Scene(), hand = createHand(scene)
+  for (const [gesture,count] of Object.entries({one:1,two:2,three:3,wave:4,open_palm:4})) {
+    for (const now of [240,320,360,440,2800,2880,2960]) {
+      hand.update({cue:{gesture,at:0},now,move:1})
+      const mesh = scene.children[0], {pad,position} = mesh.geometry.attributes
+      // Compare the centre of each tip with its distal joint in camera space.
+      const rings = []
+      for (let i=0; i<pad.count; i++) {
+        const f = pad.getY(i)
+        if (f!==1 && Math.abs(f-.76)>.001) continue
+        if (f!==pad.getY(i-1)) rings.push(new THREE.Vector3())
+        rings.at(-1).add(new THREE.Vector3().fromBufferAttribute(position,i))
+      }
+      for (let j=0; j<2*count; j+=2) {
+        const direction = rings[j+1].sub(rings[j]).normalize().applyQuaternion(mesh.quaternion)
+        assert.ok(direction.y>Math.SQRT1_2,gesture+' finger points toward the camera at '+now)
+      }
     }
   }
   hand.dispose()
