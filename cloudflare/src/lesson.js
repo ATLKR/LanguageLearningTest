@@ -4,6 +4,9 @@ import { openRenderer } from "./kernel.js";
 import { cacheAccess } from "./cache.js";
 import { talk } from "./talk.js";
 
+export const ROOM = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/;
+const REJOIN_MS = 10 * 60000;
+
 // One object for the personal tutor. Only a confirmed creation may be released.
 export class Lesson {
   constructor(ctx, env) {
@@ -12,24 +15,80 @@ export class Lesson {
     this.storage = ctx.storage;
   }
 
+  log(event, fields = {}) {
+    console.log({ event, ...fields });
+    // Keep only timestamps and fixed event names for the owner's phone.
+    const kv = this.storage.kv;
+    if (!kv) return;
+    try {
+      const recent = kv.get("recent") || [];
+      kv.put("recent", [{ at: Date.now(), event }, ...recent.slice(0, 23)]);
+    } catch {
+      console.warn({ event: "diagnostics.write_failed" });
+    }
+  }
+
   async fetch(request) {
-    if (this.busy) return new Response("Session active", { status: 409 });
-    const { searchParams } = new URL(request.url);
+    const { pathname, searchParams } = new URL(request.url);
     const gpu = searchParams.get("gpu") === "1";
     const continuous = searchParams.get("continuous") === "1";
     const sub = request.headers.get("x-lesson-sub");
-    if (gpu && !sub) return new Response("Owner required", { status: 403 });
-    const [phone, client] = Object.values(new WebSocketPair());
-    client.binaryType = "arraybuffer";
-    client.accept();
+    if (pathname === "/api/diagnostics") {
+      if (!sub || request.method !== "GET") return new Response(null, { status: 403 });
+      const lease = await this.storage.get("lease");
+      return Response.json({
+        busy: !!this.busy,
+        phase: this.session?.phase() ?? null,
+        returnBy: this.session?.returnBy() ?? null,
+        hasLease: !!lease,
+        alarm: await this.storage.getAlarm(),
+        recent: this.storage.kv.get("recent") || [],
+      }, { headers: { "Cache-Control": "private, no-store" } });
+    }
+    const provider = searchParams.get("provider");
+    const room = searchParams.get("room");
+    if ((gpu || room) && !sub) return new Response("Owner required", { status: 403 });
+    const matches = room && this.session?.room === room && this.session.sub === sub;
+    if (request.method === "POST" && pathname === "/api/live/stop") {
+      if (!matches) return new Response(null, { status: 410 });
+      this.session.finish();
+      return new Response(null, { status: 204 });
+    }
+    if (request.method !== "GET") return new Response(null, { status: 405 });
+    if (searchParams.has("resume")) {
+      if (!matches || !gpu || !continuous || searchParams.get("resume") !== "1" ||
+          this.session.provider !== provider) return new Response(null, { status: 410 });
+      return this.session.attach(true);
+    }
+    if (this.busy) return new Response("Session active", { status: 409 });
+    if (room !== null && (!gpu || !continuous || !ROOM.test(room))) return new Response(null, { status: 400 });
     this.busy = true;
     const holder = gpu ? {} : null;
-    let closed = false, cleanup, provision, sealed, finishing, releasing;
+    let closed = false, voice, provision, sealed, finishing, releasing;
     let expires, deadline, renew, renewing;
+    let socket, pendingStatus, ready, mode, detachedUntil, graceTimer;
+    let stage = gpu ? "gpu" : "voice";
+    this.log("lesson.start", { gpu, continuous });
+    // talk owns the model connection. It sees one channel across phone sockets.
+    const client = new class extends EventTarget {
+      get readyState() { return closed ? 3 : 1; }
+      get bufferedAmount() { return socket?.bufferedAmount || 0; }
+      get detached() { return !socket; }
+    };
+    const deliver = event => {
+      if (!socket) return;
+      try { socket.send(JSON.stringify(event)); } catch { detach(); }
+    };
     const send = event => {
-      if (!closed && client.readyState === 1) {
-        try { client.send(JSON.stringify(event)); } catch { finish(); }
+      if (closed) return;
+      if (event.type === "status") pendingStatus = event;
+      if (event.type === "mode") mode = event;
+      if (event.type === "ready") {
+        stage = "ready";
+        ready = event;
+        this.log("lesson.voice_ready", { gpu: !!event.gpu });
       }
+      deliver(event);
     };
     const status = message => send({ type: "status", message });
     // A renderer failure and a simultaneous disconnect share the same release.
@@ -47,17 +106,25 @@ export class Lesson {
     const finish = () => {
       if (closed) return finishing;
       closed = true;
+      this.session = undefined;
+      this.log("lesson.finish", { stage });
+      clearTimeout(graceTimer);
       clearTimeout(deadline);
       finishing = releaseGpu().finally(() => { this.busy = false; });
       this.ctx.waitUntil(finishing);
-      cleanup?.();
-      if (client.readyState === 1) client.close(1000);
+      voice?.cleanup?.();
+      if (socket?.readyState === 1) socket.close(1000);
       return finishing;
     };
     // Keep enough token lifetime to verify release, including recovery alarms.
     // This deadline owns the GPU only. The live conversation has no app timer.
     const expire = async () => {
-      if (closed || releasing) return releasing;
+      if (closed) return finishing;
+      if (detachedUntil && Date.now() >= detachedUntil) {
+        this.log("lesson.expired", { stage });
+        return finish();
+      }
+      if (releasing) return releasing;
       if (Date.now() < expires || renewing) return;
       if (!holder?.render) return finish();
       if (renew) {
@@ -70,11 +137,70 @@ export class Lesson {
       send({ type: "status", gpu: false, message: "Google 연결 만료 전에 기본 립싱크로 전환했어요. 계속 이야기하세요." });
       return releaseGpu();
     };
-    client.addEventListener("close", finish);
-    client.addEventListener("error", finish);
-    client.addEventListener("message", e => {
-      if (typeof e.data === "string" && e.data === '{"type":"stop"}') finish();
-    });
+    // The single alarm guards both an abandoned phone and the token deadline.
+    // Keep the original due for the release claim, even after an isolate reset.
+    const storeLease = async (tx, lease) => {
+      const cutoff = detachedUntil;
+      await tx.put("lease", { ...lease, detachedUntil: cutoff });
+      await tx.setAlarm(Math.min(lease.due, cutoff || Infinity));
+    };
+    const setGrace = until => {
+      clearTimeout(graceTimer);
+      detachedUntil = until;
+      if (until) graceTimer = setTimeout(() => this.ctx.waitUntil(expire()), REJOIN_MS);
+      if (!sealed || releasing) return;
+      this.ctx.waitUntil(this.storage.transaction(async tx => {
+        const lease = await tx.get("lease");
+        if (!closed && !releasing && lease?.due && lease.sealed === sealed) await storeLease(tx, lease);
+      }));
+    };
+    const disconnect = (code = 1000) => {
+      const previous = socket;
+      socket = undefined;
+      client.dispatchEvent(new Event("detach"));
+      if (previous.readyState === 1) previous.close(code);
+    };
+    const detach = () => {
+      if (closed || !socket) return;
+      if (!room) return finish();
+      this.log("lesson.detach", { stage });
+      setGrace(Date.now() + REJOIN_MS);
+      disconnect();
+    };
+    const attach = resume => {
+      if (detachedUntil && Date.now() >= detachedUntil) {
+        this.ctx.waitUntil(expire());
+        return new Response(null, { status: 410 });
+      }
+      if (socket) disconnect(4001);
+      if (detachedUntil) setGrace(null);
+      const [phone, next] = Object.values(new WebSocketPair());
+      socket = next;
+      next.binaryType = "arraybuffer";
+      next.accept();
+      const lost = () => { if (socket === next) detach(); };
+      next.addEventListener("close", lost);
+      next.addEventListener("error", lost);
+      next.addEventListener("message", ({ data }) => {
+        if (closed || socket !== next) return;
+        if (data === '{"type":"stop"}') return finish();
+        if (data === '{"type":"detach"}') return detach();
+        client.dispatchEvent(new MessageEvent("message", { data }));
+      });
+      if (resume) {
+        this.log("lesson.resume", { stage });
+        if (!ready && pendingStatus) deliver(pendingStatus);
+        if (ready) {
+          const gpu = !!holder.render;
+          if (!gpu) deliver({ type: "status", gpu: false, message: "기본 립싱크로 대화를 이어갑니다." });
+          deliver({ ...ready, gpu });
+          if (mode) deliver(mode);
+        } else if (socket && stage === "voice" && !voice) this.ctx.waitUntil(startVoice());
+      }
+      return new Response(null, { status: 101, webSocket: phone });
+    };
+    if (room) this.session = { room, sub, provider, attach, finish,
+      phase: () => stage, returnBy: () => detachedUntil };
 
     const prepare = async () => {
       try {
@@ -82,8 +208,11 @@ export class Lesson {
         if (!link || link.expires < Date.now() + 20 * 60000) throw Error("Colab을 다시 연결하세요.");
         expires = link.expires - 5 * 60000;
         const previous = await this.storage.get("lease");
-        if (previous) throw Error(previous.due ? "지난 GPU 종료를 확인하고 있어요."
-          : "지난 GPU 종료 여부를 Colab에서 직접 확인해 주세요.");
+        if (previous) {
+          this.log("lesson.lease_blocked", { scheduled: !!previous.due });
+          throw Error(previous.due ? "지난 GPU 종료를 확인하고 있어요."
+            : "지난 GPU 종료 여부를 Colab에서 직접 확인해 주세요.");
+        }
         if (closed) return;
         let owned;
         const save = async (receipt, grant = link) => {
@@ -98,8 +227,7 @@ export class Lesson {
               await tx.delete("lease");
               await tx.deleteAlarm();
             } else {
-              await tx.put("lease", { sealed: next, due, attempts: 0 });
-              if (!sealed || expires !== due) await tx.setAlarm(due);
+              await storeLease(tx, { sealed: next, due, attempts: 0 });
             }
           });
           sealed = next;
@@ -108,9 +236,12 @@ export class Lesson {
           this.abort = sealed ? { sealed, expire } : undefined;
         };
         // Store the promise before launch can invoke a callback that closes the socket.
+        this.log("lesson.allocating");
         provision = Promise.resolve().then(() => launch(link.token, this.env.COLAB_GPU, save, status, () => closed));
         const connection = await provision;
         if (closed) return;
+        stage = "renderer";
+        this.log("lesson.allocated");
         const cache = await cacheAccess(this.env);
         if (closed) return;
         const renderer = await openRenderer(connection, status, cache);
@@ -142,8 +273,10 @@ export class Lesson {
           schedule();
         };
         schedule();
+        this.log("lesson.gpu_ready");
       } catch (error) {
         if (closed) return;
+        this.log("lesson.gpu_error", { stage });
         const message = error?.message || "";
         const reason = /^(Colab|Google|선택한|지난 GPU|GPU |입 모양)/.test(message)
           ? message : "GPU를 준비하지 못했어요.";
@@ -152,20 +285,33 @@ export class Lesson {
       }
     };
 
+    const startVoice = async () => {
+      const current = voice = {};
+      const lost = () => {
+        if (closed || current !== voice) return;
+        if (socket || !room) return finish();
+        this.log("lesson.voice_lost");
+        voice = ready = undefined;
+        stage = "voice";
+      };
+      try {
+        status("음성 모델 연결 중");
+        current.cleanup = await talk(client, this.env, provider, holder, lost, continuous, send);
+        if (closed || voice !== current) current.cleanup();
+      } catch {
+        send({ type: "error", message: "음성 연결을 준비하지 못했어요. 연결과 설정을 확인하세요." });
+        lost();
+      }
+    };
+    const response = attach(false);
     this.ctx.waitUntil((async () => {
       if (gpu) await prepare();
       if (closed) return;
-      try {
-        status("음성 모델 연결 중");
-        if (closed || client.readyState !== 1) return finish();
-        cleanup = await talk(client, this.env, searchParams.get("provider"), holder, finish, continuous);
-        if (closed) cleanup();
-      } catch {
-        send({ type: "error", message: "음성 연결을 준비하지 못했어요. 연결과 설정을 확인하세요." });
-        finish();
-      }
+      stage = "voice";
+      if (socket) await startVoice();
+      else status("GPU 준비 완료 · 돌아오면 대화를 시작해요.");
     })());
-    return new Response(null, { status: 101, webSocket: phone });
+    return response;
   }
 
   async reclaim(sealed, expectedDue) {
@@ -179,8 +325,12 @@ export class Lesson {
       return claimed;
     });
     if (!claim) return;
+    this.log("lesson.release", { attempt: claim.attempts });
     const lease = await unseal(this.env, sealed);
-    if (!lease || lease.receipt?.pending) return;
+    if (!lease || lease.receipt?.pending) {
+      this.log("lesson.release_unverified");
+      return;
+    }
     try {
       await release(lease.token, lease.receipt);
     } catch (error) {
@@ -190,15 +340,18 @@ export class Lesson {
           await tx.put("lease", { ...claim, due });
           await tx.setAlarm(due);
         });
-      }
+        this.log("lesson.release_retry", { attempt: claim.attempts });
+      } else this.log("lesson.release_unverified");
       return;
     }
     await this.storage.delete("lease");
+    this.log("lesson.released");
   }
 
   async alarm() {
     const lease = await this.storage.get("lease");
-    if (!lease?.sealed || !lease.due || lease.due > Date.now()) return;
+    this.log("lesson.alarm");
+    if (!lease?.sealed || !lease.due || Math.min(lease.due, lease.detachedUntil || Infinity) > Date.now()) return;
     if (this.abort?.sealed === lease.sealed) return this.abort.expire();
     return this.reclaim(lease.sealed, lease.due);
   }

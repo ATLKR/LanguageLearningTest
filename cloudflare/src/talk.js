@@ -1,6 +1,7 @@
 import { openVoice } from "./voice.js";
 
-export async function talk(client, env, provider, renderer, finish, continuous = false) {
+export async function talk(client, env, provider, renderer, finish, continuous = false,
+  deliver = event => client.send(JSON.stringify(event))) {
   let voice, timeout, rate, lastInput = 0, lastMessage = Date.now();
   let phase = "connecting", input = 0, output = 0, messages = 0;
   let packet = 0, first = 0, generation = 0, pcm = "", rendering = false;
@@ -21,13 +22,25 @@ export async function talk(client, env, provider, renderer, finish, continuous =
     discardFrames();
     clearTimeout(timeout);
     client.removeEventListener("message", receive);
+    client.removeEventListener("detach", suspend);
     try { voice?.close(); } catch { /* A concurrent upstream disconnect already closed the socket. */ }
+  }
+
+  function suspend() {
+    discardFrames();
+    input = output = 0;
+    voice.camera(false);
+    if (phase === "listening") {
+      phase = "idle";
+      voice.end(true);
+    }
+    voice.interrupt();
   }
 
   function stop(message) {
     if (phase === "closed") return;
     try {
-      if (message && client.readyState === 1) client.send(JSON.stringify({ type: "error", message }));
+      if (message && client.readyState === 1) deliver({ type: "error", message });
     } catch {
       // The client may have disconnected before receiving the error.
     } finally {
@@ -41,7 +54,7 @@ export async function talk(client, env, provider, renderer, finish, continuous =
     if (client.readyState !== 1 || client.bufferedAmount > 8 * 1024 * 1024) {
       return stop("휴대폰 연결이 느려 연습을 종료했어요.");
     }
-    try { client.send(JSON.stringify(event)); }
+    try { deliver(event); }
     catch { stop(); }
   }
 
@@ -112,9 +125,10 @@ export async function talk(client, env, provider, renderer, finish, continuous =
     if (event.type === "ready") {
       rate = event.rate;
       phase = "idle";
-      return send(renderer ? { ...event, gpu: true } : event);
+      return send(renderer ? { ...event, gpu: !!renderer.render } : event);
     }
-    if (["caption", "status", "mode", "sources", "thinking"].includes(event.type)) return send(event);
+    if (client.detached && event.type !== "mode") return;
+    if (["caption", "status", "mode", "sources", "thinking", "cue"].includes(event.type)) return send(event);
     if (event.type === "interrupt") {
       output = 0;
       if (phase === "waiting") {
@@ -203,10 +217,13 @@ export async function talk(client, env, provider, renderer, finish, continuous =
   }
 
   try {
-    voice = await openVoice(env, provider, emit, continuous);
+    voice = await openVoice(env, provider, emit, continuous, () => !client.detached);
     if (phase === "closed") voice?.close();
     else if (client.readyState !== 1) cleanup();
-    else client.addEventListener("message", receive);
+    else {
+      client.addEventListener("message", receive);
+      client.addEventListener("detach", suspend);
+    }
   } catch {
     stop("음성 서비스를 시작하지 못했어요.");
   }

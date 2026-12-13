@@ -1,11 +1,12 @@
-import { modes } from "./teacher.js";
+import { modes, expressions, gestures, avatarCue } from "./teacher.js";
 const teach = {
   type: "function", name: "teach", strict: true,
   description: "Deliver the final turn to the tutor. Transcribe the learner in the original languages. Speech is the exact tutor reply, with no markup, labels or URLs.",
   parameters: {
-    type: "object", additionalProperties: false, required: ["mode", "transcript", "speech"],
+    type: "object", additionalProperties: false, required: ["mode", "transcript", "speech", "expression", "gesture"],
     properties: {
       mode: { type: "string", enum: modes }, transcript: { type: "string" }, speech: { type: "string" },
+      expression: { type: "string", enum: expressions }, gesture: { type: "string", enum: gestures },
     },
   },
 };
@@ -79,10 +80,12 @@ export async function understand({ key, instructions, history, audio, frames, mo
     }
     if (calls.length !== 1 || calls[0].name !== "teach" || !calls[0].call_id ||
         (calls[0].status && calls[0].status !== "completed")) throw Error();
-    const { mode: selected, transcript, speech } = JSON.parse(calls[0].arguments);
-    if (!modes.includes(selected) || typeof transcript !== "string" || transcript.length > 6000 ||
+    const args = JSON.parse(calls[0].arguments);
+    const { mode: selected, transcript, speech } = args;
+    const cue = avatarCue(args);
+    if (!cue || !modes.includes(selected) || typeof transcript !== "string" || transcript.length > 6000 ||
         typeof speech !== "string" || !speech.trim() || speech.length > 800 || /[<>]/.test(speech)) throw Error();
-    return { mode: selected, transcript, speech, links: linksFor(body.output) };
+    return { mode: selected, transcript, speech, cue, links: linksFor(body.output) };
   } catch {
     throw Error("Astra가 올바른 수업 응답을 보내지 않았어요.");
   }

@@ -1,7 +1,8 @@
 const $ = id => document.getElementById(id)
 const status = text => { $('status').textContent = text }
 const choice = () => document.querySelector('input[name=model]:checked')
-let active, scene, speed = 1
+let active, parked, scene, preview, speed = 1
+const roomKey = 'camille.room'
 
 function fallback() {
   $('screen').classList.remove('live3d')
@@ -29,7 +30,9 @@ function update() {
   $('begin').textContent = wantsGPU ? 'GPU 켜고 수업 시작' : '수업 시작'
   $('cost').textContent = (choice()?.value === 'openai'
     ? 'Astra가 발화 후 음성·영상을 분석하고 GPT-Live가 답해요. 두 모델과 검색은 별도 과금돼요.'
-    : 'Gemini 4 Live로 수업해요. 음성·영상과 검색은 사용량에 따라 과금돼요.') + ' 화면을 벗어나면 통화가 끝나요.'
+    : 'Gemini 4 Live로 수업해요. 음성·영상과 검색은 사용량에 따라 과금돼요.') + (wantsGPU
+      ? ' 다른 앱으로 전환해도 GPU 준비와 단위 사용은 계속돼요. 10분 안에 돌아오면 같은 수업에 다시 연결돼요.'
+      : ' 화면을 벗어나면 통화가 끝나요.')
 }
 
 async function loadOptions() {
@@ -56,7 +59,7 @@ async function loadOptions() {
       }
       return status('')
     }
-    $('settings').hidden = false
+    $('settings').hidden = $('preview').hidden = $('diagnostics').hidden = false
     const missing = []
     for (const radio of document.querySelectorAll('input[name=model]')) {
       radio.disabled = options[radio.value] !== true
@@ -74,6 +77,13 @@ async function loadOptions() {
         'Colab 컴퓨팅 단위를 사용하고 응답 음성을 Colab으로 보내요.'
     update()
     status(choice() ? '' : '연결된 대화 모델이 없어요.')
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(roomKey))
+      if (['openai','gemini'].includes(saved?.provider) && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(saved.room)) {
+        parked = {provider:saved.provider, room:saved.room, silent:true}
+        resume()
+      }
+    } catch { /* Tab storage is optional. */ }
   } catch {
     status('설정을 불러오지 못했어요. 로그인 상태를 확인하고 새로고침하세요.')
   }
@@ -81,9 +91,62 @@ async function loadOptions() {
 $('setup').onchange = update
 loadOptions()
 
-function stop(message) {
-  const s = active
-  if (!s) return
+const connections = {
+  'lesson.start':'수업 시작', 'lesson.allocating':'GPU 할당 요청', 'lesson.allocated':'GPU 할당 완료',
+  'lesson.gpu_ready':'얼굴 준비 완료', 'lesson.gpu_error':'GPU 준비 실패', 'lesson.voice_ready':'음성 연결 완료',
+  'lesson.voice_lost':'음성 연결 끊김', 'lesson.detach':'재연결 대기', 'lesson.resume':'수업 재연결',
+  'lesson.finish':'수업 종료', 'lesson.expired':'복귀 시간 만료', 'lesson.alarm':'예약 점검',
+  'lesson.release':'GPU 반납 확인 중', 'lesson.released':'GPU 반납 확인', 'lesson.release_retry':'반납 재확인 예약',
+  'lesson.release_unverified':'GPU 반납 확인 실패', 'lesson.lease_blocked':'이전 GPU 기록으로 할당 보류'
+}
+const phases = {gpu:'GPU 할당 중', renderer:'얼굴 준비 중', voice:'음성 연결 중', ready:'수업 연결됨'}
+$('diagnostics').ontoggle = $('refreshStatus').onclick = async () => {
+  const button = $('refreshStatus')
+  if (!$('diagnostics').open || $('diagnostics').hidden || button.disabled) return
+  const summary = $('connectionState')
+  button.disabled = true
+  summary.textContent = '연결 상태 확인 중'
+  $('connectionEvents').textContent = ''
+  try {
+    const response = await fetch('/api/diagnostics', {cache:'no-store'})
+    if (!response.ok) throw Error()
+    const {busy, phase, returnBy, alarm, hasLease, recent} = await response.json()
+    const time = at => new Date(at).toLocaleTimeString('ko-KR', {hour12:false})
+    const state = [returnBy && phase === 'ready' ? '재연결 대기' : phases[phase] || (busy ? '수업 처리 중' : '진행 중인 수업 없음')]
+    if (returnBy) {
+      const seconds = Math.ceil((returnBy - Date.now()) / 1000)
+      state.push(seconds > 0 ? time(returnBy) + '까지 복귀 가능 (' + seconds + '초 남음)' : '복귀 시간 만료')
+    }
+    if (hasLease && !phase) state.push(busy || alarm ? 'GPU 반납 확인 중' : 'Colab에서 GPU 반납 확인 필요')
+    if (alarm && alarm !== returnBy) state.push('다음 점검 ' + time(alarm))
+    state.push(time(Date.now()) + ' 기준')
+    summary.textContent = state.join(' · ')
+    $('connectionEvents').textContent = recent.filter(({event}) => Object.hasOwn(connections, event))
+      .map(({at,event}) => new Date(at).toLocaleDateString('ko-KR', {month:'numeric', day:'numeric'}) +
+        ' ' + time(at) + ' · ' + connections[event]).join('\n') || '아직 연결 기록이 없어요.'
+  } catch {
+    summary.textContent = '진단을 불러오지 못했어요. 로그인과 네트워크를 확인해 주세요.'
+  } finally {
+    button.disabled = false
+  }
+}
+
+$('preview').ontoggle = () => {
+  if (!$('preview').open) preview = null
+  else $('screen').scrollIntoView({block:'nearest'})
+}
+$('gestures').onclick = ({target}) => {
+  if (active || parked || $('preview').hidden || target.tagName !== 'BUTTON') return
+  if (!scene) return $('previewNote').textContent = '3D 화면이 준비되지 않았어요. WebGL을 확인해 주세요.'
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    return $('previewNote').textContent = '기기의 동작 줄이기 설정으로 애니메이션을 멈췄어요.'
+  }
+  const {expression='neutral', gesture='none'} = target.dataset
+  preview = {expression, gesture, at:performance.now()}
+  $('previewNote').textContent = target.textContent + ' · 기기에서만 재생해요. 미리 보기를 접으면 수업 설정으로 돌아가요.'
+}
+
+function disconnect(s, type) {
   cameraOff(s)
   active = null
   clearInterval(s.timer)
@@ -92,10 +155,37 @@ function stop(message) {
   $('cut').hidden = true
   if (s.mic) s.mic.port.onmessage = null
   s.stream?.getTracks().forEach(track => track.stop())
+  s.rate = s.thinking = false
+  interrupt(s)
   s.ctx?.close()
-  if (s.ws?.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({type:'stop'}))
-  s.ws?.close()
-  $('user').textContent = $('tutor').textContent = ''
+  const ws = s.ws
+  if (ws && ws.readyState === WebSocket.CONNECTING && s.room) {
+    // Preserve the original allocation if the user switches apps during the handshake.
+    ws.onopen = () => {
+      send(s, type === 'detach' && (active || parked)?.room === s.room ? 'detach' : 'stop')
+      ws.close()
+    }
+  } else if (ws) {
+    send(s, type)
+    ws.close()
+  }
+}
+
+function stop(message, replaced = false) {
+  const s = active || parked
+  if (!s) return
+  clearTimeout(s.retry)
+  parked = null
+  const offline = s.ws?.readyState !== WebSocket.OPEN
+  if (active) disconnect(s, 'stop')
+  if (s.room) {
+    try { sessionStorage.removeItem(roomKey) } catch {}
+    if (offline && !replaced) fetch('/api/live/stop?room=' + s.room, {method:'POST', keepalive:true})
+      .then(r => { if (!r.ok && r.status !== 410) throw Error() })
+      .catch(() => {
+        if (!active && !parked) status('종료를 확인하지 못했어요. Colab에서 활성 세션을 확인해 주세요.')
+      })
+  }
   $('lessonMode').hidden = true
   $('sources').hidden = true
   $('sources').textContent = ''
@@ -106,11 +196,39 @@ function stop(message) {
   clock(0)
   status(message)
 }
-window.addEventListener('pagehide', () => stop('연습을 마쳤어요.'))
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden && active) stop('화면을 벗어나 통화를 종료했어요.')
-})
+
+function detach(retry = false) {
+  const s = active
+  if (!s) return
+  if (!s.room) return stop(retry ? '연결이 종료됐어요. 계정과 네트워크를 확인해 주세요.' : '화면을 벗어나 통화를 종료했어요.')
+  const {provider, room, silent, started, mode} = s
+  parked = {provider, room, silent, started, mode, attempts: retry ? s.attempts : 0}
+  disconnect(s, 'detach')
+  $('avatarStatus').hidden = true
+  if (!retry || document.hidden) return
+  if (s.attempts < 3) {
+    status('연결이 끊겨 같은 수업에 다시 연결하고 있어요.')
+    parked.retry = setTimeout(resume, 1000 * 2 ** s.attempts)
+  } else {
+    status('수업에 연결하지 못했어요. 10분이 지나면 GPU를 반납해요.')
+    $('talk').textContent = '다시 연결'
+    $('talk').disabled = false
+  }
+}
+
+function resume() {
+  if (!parked || document.hidden) return
+  const saved = parked
+  parked = null
+  clearTimeout(saved.retry)
+  start(saved)
+}
+
+window.addEventListener('pagehide', () => detach())
+window.addEventListener('pageshow', resume)
+document.addEventListener('visibilitychange', () => document.hidden ? detach() : resume())
 $('finish').onclick = () => stop('연습을 마쳤어요.')
+$('logout').onclick = () => stop('연습을 마쳤어요.')
 
 function clock(seconds) {
   const mm = String(Math.floor(seconds / 60)).padStart(2, '0')
@@ -126,6 +244,10 @@ function controls(s) {
   $('talk').classList.toggle('muted', s.muted)
   $('repeat').disabled = playing || s.turn || s.thinking || !s.chunks.length
   $('speed').disabled = playing || s.turn
+  if (s.rate && soundBlocked(s)) {
+    $('talk').textContent = '소리 켜기'
+    return status('소리 켜기를 눌러 대화를 이어가세요.')
+  }
   if (s.rate) status(s.asking ? '마이크 권한 확인 중' : s.thinking ? 'Camille이 답을 준비하고 있어요.' : s.muted ? '마이크 꺼짐' :
     playing ? '언제든 말을 걸어도 돼요.' : '마이크 켜짐 · 바로 말해 보세요.')
 }
@@ -248,7 +370,7 @@ function interrupt(s) {
   s.chunks.length = s.video.length = 0
   s.next = s.loud = s.output = 0
   s.turn = s.replay = false
-  s.pose = null
+  s.pose = s.cue = null
   $('user').textContent = $('tutor').textContent = ''
   controls(s)
 }
@@ -270,7 +392,7 @@ $('cut').onclick = () => {
 
 function micPacket(s, data) {
   if (active !== s || s.muted || !s.rate || s.ws.readyState !== WebSocket.OPEN) return
-  if (s.ws.bufferedAmount > 128000) return stop('네트워크가 느려 전송을 중지했어요.')
+  if (s.ws.bufferedAmount > 128000) return s.room ? detach(true) : stop('네트워크가 느려 전송을 중지했어요.')
   s.ws.send(data)
   // Continuous PCM includes the onset. Require 120 ms above the noise and echo floors.
   const samples = new Int16Array(data)
@@ -279,7 +401,7 @@ function micPacket(s, data) {
   s.input = Math.sqrt(energy / samples.length) / 32768
   // ponytail: calibrate steady room noise only. Variable background speech needs a dedicated VAD.
   if (s.provider === 'openai' && !s.sources.size) {
-    const room = s.room
+    const room = s.noiseWindow
     room.push(s.input)
     if (room.length === 25) {
       const floor = Math.min(...room)
@@ -288,6 +410,7 @@ function micPacket(s, data) {
     }
   }
   const speech = s.input > Math.max(.022, s.noise * 3, s.output * .3)
+  if (speech) s.voiceAt = performance.now()
   if (!speech && !s.sources.size) s.noise += .04 * (s.input - s.noise)
   // The mic worklet emits 40 ms packets. Retain the onset in the Worker.
   if (s.provider === 'openai') {
@@ -313,6 +436,20 @@ function micPacket(s, data) {
   } else if (speech && now < s.quietUntil) s.quietUntil = now + .2
 }
 
+function micUnavailable(s, message) {
+  if (active !== s) return
+  if (!s.room) return stop(message)
+  if (document.hidden) return detach()
+  if (!s.muted) setMuted(s, true)
+  s.stream?.getTracks().forEach(track => track.stop())
+  if (s.mic) s.mic.port.onmessage = null
+  s.stream = s.track = s.mic = null
+  s.asking = false
+  s.silent = true
+  controls(s)
+  status(message)
+}
+
 async function connectMic(s) {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}
@@ -321,19 +458,17 @@ async function connectMic(s) {
   s.stream = stream
   s.track = stream.getAudioTracks()[0]
   s.track.enabled = false
-  s.track.onended = () => {
-    if (active === s) stop('마이크 연결이 끊겼어요.')
-  }
+  s.track.onended = () => micUnavailable(s, '마이크 연결이 끊겼어요.')
   await s.ctx.audioWorklet.addModule('./mic.js')
-  if (active !== s) return
+  if (active !== s || s.stream !== stream) return
   s.mic = new AudioWorkletNode(s.ctx, 'mic', {channelCount:1, channelCountMode:'explicit'})
   s.mic.port.onmessage = ({data}) => micPacket(s, data)
   s.ctx.createMediaStreamSource(stream).connect(s.mic).connect(s.ctx.destination)
 }
 
 function setMuted(s, muted) {
-  s.muted = muted
-  s.room = []
+  s.silent = s.muted = muted
+  s.noiseWindow = []
   s.recording = false
   s.voiced = s.silence = 0
   s.input = s.loud = 0
@@ -343,19 +478,38 @@ function setMuted(s, muted) {
   controls(s)
 }
 
+function soundBlocked(s) {
+  return s.ctx.state === 'suspended' || s.ctx.state === 'interrupted'
+}
+
+function audioReady(s) {
+  if (active !== s || !s.rate || s.asking) return
+  if (s.silent || !s.muted || soundBlocked(s)) return controls(s)
+  if (s.mic) setMuted(s, false)
+  else $('talk').onclick()
+}
+
 $('talk').onclick = async () => {
+  if (parked) {
+    parked.attempts = 0
+    return resume()
+  }
   const s = active
   if (!s?.rate || s.asking) return
+  if (soundBlocked(s)) {
+    try { await s.ctx.resume() } catch {}
+    return audioReady(s)
+  }
   if (!s.muted) return setMuted(s, true)
   s.asking = true
   controls(s)
   try {
     await Promise.all([s.ctx.resume(), s.mic ? null : connectMic(s)])
-    if (active !== s) return
+    if (active !== s || !s.mic) return
     s.asking = false
     setMuted(s, false)
   } catch {
-    if (active === s) stop('마이크 권한과 브라우저 설정을 확인하세요.')
+    micUnavailable(s, '마이크 권한과 브라우저 설정을 확인하세요.')
   }
 }
 
@@ -395,7 +549,7 @@ function animate() {
       if (total) vowel = Math.min(1, weighted / total / 2200)
     }
   } else if (s) s.output = 0
-  const userVoice = Math.min(1, (s?.input || 0) * 8)
+  const userVoice = !s?.muted && performance.now() - s?.voiceAt < 120 ? Math.min(1, s.input * 8) : 0
   if (s?.gpu) {
     const now = s.ctx.currentTime
     for (const [id, at] of s.anchors) if (now-at > 1) s.anchors.delete(id)
@@ -403,7 +557,8 @@ function animate() {
     if (!speaking || (s.pose && now-s.pose.at > maxFrameLag)) s.pose = null
   }
   try {
-    scene?.update({ speaking, listening:!s || !s.muted, volume, vowel, userVoice, pose:s?.pose?.data, mode:s?.mode })
+    scene?.update({ speaking, listening:!s || !s.muted, volume, vowel, userVoice, pose:s?.pose?.data, mode:s?.mode,
+      thinking:!!s?.thinking, resumed:performance.now() < s?.resumedUntil, cue:s ? s.cue : preview })
   } catch { fallback() }
 }
 requestAnimationFrame(animate)
@@ -440,6 +595,11 @@ $('repeat').onclick = () => {
 function receive(s, msg) {
   const now = s.ctx.currentTime
   switch (msg.type) {
+    case 'cue':
+      if (!s.skipTurn && now >= s.quietUntil) {
+        s.cue = {expression:msg.expression, gesture:msg.gesture, at:performance.now()}
+      }
+      break
     case 'thinking':
       s.thinking = msg.active
       if (s.thinking) {
@@ -474,12 +634,12 @@ function receive(s, msg) {
       if (s.timer || (s.gpu && !msg.gpu) || ![16000,24000].includes(msg.rate)) throw Error()
       clearTimeout(s.wait)
       s.rate = msg.rate
-      const started = performance.now()
-      s.timer = setInterval(() => clock(Math.floor((performance.now()-started)/1000)), 1000)
+      if (s.attempts) s.resumedUntil = performance.now() + 1200
+      s.attempts = 0
+      s.started ??= performance.now()
+      s.timer = setInterval(() => clock(Math.floor((performance.now()-s.started)/1000)), 1000)
       if (s.gpu) $('avatarStatus').textContent = 'Camille · GPU 립싱크 연결됨'
-      if (s.mic) setMuted(s, false)
-      else if (!s.silent) $('talk').onclick()
-      else controls(s)
+      audioReady(s)
       break
     }
     case 'interrupt':
@@ -500,7 +660,7 @@ function receive(s, msg) {
       break
     }
     case 'audio': {
-      if (s.skipTurn || now < s.quietUntil) break
+      if (s.skipTurn || now < s.quietUntil || soundBlocked(s)) break
       const bytes = atob(msg.data)
       if (!s.rate || !bytes.length || bytes.length % 2) throw Error()
       if (s.replay) interrupt(s)
@@ -537,17 +697,24 @@ function receive(s, msg) {
 }
 
 $('begin').onclick = async () => {
-  if (active || !choice() || $('begin').disabled) return
+  if (active || parked || !choice() || $('begin').disabled) return
+  return start()
+}
+
+async function start(saved) {
+  $('diagnostics').open = false
+  const room = saved?.room || ($('gpu').checked ? crypto.randomUUID() : null)
   const s = active = {
-    provider:choice().value, room:[],
-    gpu:$('gpu').checked, muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
-    next:0, input:0, output:0, noise:.003, loud:0, quietUntil:0, silent:$('startMuted').checked
+    provider:saved?.provider || choice().value, room, noiseWindow:[],
+    attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started,
+    gpu:!!room, muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
+    next:0, input:0, output:0, noise:.003, loud:0, quietUntil:0, silent:saved?.silent ?? $('startMuted').checked
   }
   $('setup').hidden = $('privacy').hidden = true
   $('practice').hidden = false
   $('avatarStatus').hidden = !s.gpu
   $('avatarStatus').textContent = ''
-  showMode(s, 'conversation')
+  showMode(s, saved?.mode || 'conversation')
   cameraOff(s)
   controls(s)
   status(s.gpu || s.silent ? '오디오 준비 중' : '마이크 권한 확인 중')
@@ -561,14 +728,21 @@ $('begin').onclick = async () => {
     s.meter.connect(s.ctx.destination)
     s.pcm = new Float32Array(s.meter.fftSize)
     s.bins = new Uint8Array(s.meter.frequencyBinCount)
-    await Promise.all([s.ctx.resume(), s.gpu || s.silent ? null : connectMic(s)])
+    if (s.gpu) {
+      // Mobile autoplay may wait for a gesture. Never block GPU startup or a reattach on it.
+      s.ctx.onstatechange = () => audioReady(s)
+      Promise.resolve(s.ctx.resume()).catch(() => {})
+      try { sessionStorage.setItem(roomKey, JSON.stringify({provider:s.provider, room})) } catch {}
+    } else await Promise.all([s.ctx.resume(), s.silent ? null : connectMic(s)])
     if (active !== s) return
     const url = new URL('/api/live', location.href)
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     url.searchParams.set('provider', s.provider)
     url.searchParams.set('gpu', s.gpu ? '1' : '0')
     url.searchParams.set('continuous', '1')
-    status(s.gpu ? '얼굴이 준비되면 대화를 시작해요.' : '음성 모델 연결 중')
+    if (room) url.searchParams.set('room', room)
+    if (saved) url.searchParams.set('resume', '1')
+    status(saved ? '기존 수업에 다시 연결하고 있어요.' : s.gpu ? '얼굴이 준비되면 대화를 시작해요.' : '음성 모델 연결 중')
     s.wait = setTimeout(() => {
       if (active === s) stop('연결 준비 시간이 초과됐어요.')
     }, s.gpu ? 360000 : 40000)
@@ -577,8 +751,10 @@ $('begin').onclick = async () => {
       if (active !== s) return
       try { receive(s, JSON.parse(data)) } catch { stop('올바른 음성 응답을 받지 못했어요.') }
     }
-    ws.onerror = ws.onclose = () => {
-      if (active === s) stop('연결이 종료됐어요. 계정과 네트워크를 확인해 주세요.')
+    ws.onclose = event => {
+      if (active !== s) return
+      if (event?.code === 4001) return stop('다른 화면에서 이 수업을 이어가고 있어요.', true)
+      detach(true)
     }
   } catch (error) {
     if (active === s) stop(error.name === 'NotAllowedError'

@@ -22,7 +22,7 @@ async function connect(t, renderer, provider = "gemini", continuous = false) {
     turns.push(JSON.parse(init.body));
     return Response.json({ status: "completed", output: [{
       type: "function_call", name: "teach", call_id: "reply",
-      arguments: JSON.stringify({ mode: "conversation", transcript: "Salut", speech: "Bonjour !" }),
+      arguments: JSON.stringify({ mode: "conversation", transcript: "Salut", speech: "Bonjour !", expression: "smile", gesture: "wave" }),
     }] });
   });
   const finish = t.mock.fn(() => client.close());
@@ -87,11 +87,33 @@ test("GPT speaks only after a completed Astra turn and discards late microphone 
   await tick();
   assert.equal(turns.length, 1);
   assert.match(upstream.sent.at(-1).content, /<say>Bonjour !<\/say>/);
+  assert.ok(!client.sent.some(e => e.type === "cue"));
   upstream.push({ type: "session.output_audio.delta", delta: "AP8=" });
+  assert.deepEqual(client.sent.at(-2), { type: "cue", expression: "smile", gesture: "wave" });
   assert.equal(client.sent.at(-1).type, "audio");
   upstream.push({ type: "session.output_audio.delta", delta: btoa("\0".repeat(38400)) });
   assert.equal(client.sent.at(-1).type, "end");
+  assert.equal(client.sent.filter(e => e.type === "cue").length, 1);
   assert.equal(finish.mock.callCount(), 0);
+});
+
+test("Gemini forwards only validated, attached avatar cues and acknowledges each call", async t => {
+  const { client, upstream } = await connect(t, null, "gemini", true);
+  const fn = upstream.sent[0].setup.tools.flatMap(tool => tool.functionDeclarations || []).find(x => x.name === "show_cue");
+  assert.ok(fn.parameters.properties.gesture.enum.includes("two"));
+  const args = { expression: "surprised", gesture: "two" };
+  const call = { id: "a", name: "show_cue", args };
+  upstream.push({ toolCall: { functionCalls: [call, call,
+    { ...call, id: "b", args: { ...args, gesture: "four" } },
+    { ...call, id: "c", args: { ...args, extra: "ignored" } },
+    { ...call, id: "d" }] }, toolCallCancellation: { ids: ["d"] } });
+  const replies = upstream.sent.at(-1).toolResponse.functionResponses;
+  assert.deepEqual(replies.map(r => r.id), ["a", "b", "c"]);
+  assert.equal(replies[0].response.result, "ok");
+  assert.ok(replies[1].response.error && replies[2].response.error);
+  client.detached = true;
+  upstream.push({ toolCall: { functionCalls: [{ ...call, id: "e" }] } });
+  assert.deepEqual(client.sent.filter(e => e.type === "cue"), [{ type: "cue", ...args }]);
 });
 
 test("continuous input stays open through reply, interruption, silence and turn end until mute", async t => {
@@ -127,6 +149,33 @@ test("continuous input stays open through reply, interruption, silence and turn 
   assert.equal(finish.mock.callCount(), 0);
   client.push({ type: "stop" });
   assert.equal(finish.mock.callCount(), 1);
+});
+
+test("phone detach discards an unfinished Astra turn and its camera frames without losing voice", async t => {
+  const { client, upstream, turns, finish } = await connect(t, null, "openai", true);
+  client.push({ type: "camera", enabled: true });
+  client.push({ type: "video", data: "/9j/2Q==" });
+  client.push({ type: "speech" });
+  client.detached = true;
+  client.dispatchEvent(new Event("detach"));
+  const count = upstream.sent.length;
+  t.mock.timers.tick(1000);
+  assert.equal(upstream.sent.length, count);
+  client.detached = false;
+  t.mock.timers.tick(80);
+  assert.equal(upstream.sent.length, count + 1);
+  await tick();
+  assert.equal(turns.length, 0);
+  client.push({ type: "start" });
+  client.push(new ArrayBuffer(512));
+  client.push({ type: "speech" });
+  client.push({ type: "pause" });
+  await tick();
+  assert.equal(turns.length, 1);
+  const content = turns[0].input.at(-1).content;
+  assert.ok(!content.some(item => item.type === "input_image"));
+  assert.equal(atob(content.find(item => item.type === "input_audio").audio_url.split(",")[1]).length, 512);
+  assert.equal(finish.mock.callCount(), 0);
 });
 
 test("Gemini shares only opted-in JPEG frames, at most once a second, independently of mute", async t => {

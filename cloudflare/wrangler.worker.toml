@@ -5,6 +5,20 @@ main = "index.worker.js"
 compatibility_date = "2026-12-01"
 keep_vars = true
 
+# Strip OAuth callback parameters before recording logs or traces.
+[observability]
+enabled = true
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = false
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
+
 [build]
 command = "bun run build:scene"
 

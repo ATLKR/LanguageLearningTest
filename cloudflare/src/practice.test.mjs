@@ -10,7 +10,7 @@ const ui = Object.fromEntries([...read("index.html").matchAll(/ id="(\w+)"/g)].m
 ]));
 const provider = { value:"gemini" };
 const track = { stop:noop };
-let permissions = 0, ws, ctx, port, frame, pose, mode;
+let permissions = 0, ws, ctx, port, frame, pose, mode, cue;
 const played = [];
 class AudioContext {
   currentTime = 0;
@@ -26,6 +26,7 @@ class AudioContext {
   }
 }
 class WebSocket {
+  static CONNECTING = 0;
   static OPEN = 1;
   readyState = 1;
   sent = [];
@@ -37,11 +38,14 @@ class WebSocket {
   emit(type, payload) { this.onmessage({ data:JSON.stringify({ type, ...payload }) }); }
   close() {}
 }
+const events = {}, storage = new Map();
 const browser = vm.createContext({
+  crypto, sessionStorage:{setItem:(k,v) => storage.set(k,v), getItem:k => storage.get(k), removeItem:k => storage.delete(k)},
   AudioContext, WebSocket, URL, atob, performance, location:{href:"https://example.com/", protocol:"https:"},
   AudioWorkletNode:class { port = port = {postMessage:noop}; connect() {} },
-  document:{ getElementById:id => ui[id], querySelector:() => provider, querySelectorAll:() => [provider], addEventListener:noop },
-  window:{addEventListener:noop}, matchMedia:() => ({matches:false}),
+  document:{ getElementById:id => ui[id], querySelector:() => provider, querySelectorAll:() => [provider],
+    addEventListener:(type, fn) => { events[type] = fn; } },
+  window:{addEventListener:(type, fn) => { events[type] = fn; }}, matchMedia:() => ({matches:false}),
   navigator:{mediaDevices:{getUserMedia:async () => {
     permissions++;
     return {getTracks:() => [track], getAudioTracks:() => [track]};
@@ -49,10 +53,20 @@ const browser = vm.createContext({
   fetch:async () => ({ok:true, json:async () => ({owner:true, gemini:true, colab:true, linked:true})}),
   setTimeout:noop, clearTimeout:noop, setInterval:() => 1, clearInterval:noop,
   requestAnimationFrame:cb => { frame = cb; }, cancelAnimationFrame:noop,
-  observe:state => { pose = state.pose?.[0]; mode = state.mode; },
+  observe:state => { pose = state.pose?.[0]; mode = state.mode; cue = state.cue; },
 });
 vm.runInContext(read("live.js") + "\nscene = {update:observe}", browser);
 await new Promise(resolve => setImmediate(resolve));
+assert.equal(ui.preview.hidden, false);
+ui.gestures.onclick({target:{tagName:"BUTTON", dataset:{expression:"surprised", gesture:"two"}, textContent:"둘"}});
+frame();
+assert.equal(cue.expression, "surprised");
+assert.equal(cue.gesture, "two");
+assert.equal(ws, undefined);
+assert.equal(permissions, 0);
+ui.preview.ontoggle();
+frame();
+assert.equal(cue, null);
 ui.startMuted.checked = ui.gpu.checked = ui.balance.checked = true;
 ui.setup.onchange();
 await ui.begin.onclick();
@@ -68,6 +82,7 @@ ws.emit("status", {message:"GPU"});
 assert.equal(ui.status.textContent, voice);
 assert.equal(ui.avatarStatus.textContent, "GPU");
 const audio = {data:btoa("\0".repeat(19200))};
+ws.emit("cue", {expression:"smile", gesture:"wave"});
 ws.emit("audio", {...audio,id:1});
 assert.equal(played.length, 1);
 ws.emit("audio", {...audio,id:2});
@@ -75,6 +90,7 @@ ws.emit("frames", {id:2, frames:[btoa("a"),btoa("b")], fps:25});
 ctx.currentTime = played[1].at;
 frame();
 assert.equal(pose, 97);
+assert.equal(cue.gesture, "wave");
 const mic = value => port.onmessage({data:new Int16Array(640).fill(value).buffer});
 mic(100); mic(100); mic(100);
 assert.ok(!played[0].stopped);
@@ -85,6 +101,7 @@ ws.emit("frames", {id:2, frames:["stale"], fps:25});
 ctx.currentTime += .3;
 frame();
 assert.equal(pose, undefined);
+assert.equal(cue, null);
 ws.emit("caption", {role:"user",text:"Bonjour"});
 ws.emit("audio", {...audio,id:3});
 ws.emit("interrupt", {ack:true});
@@ -235,3 +252,149 @@ await pendingCamera;
 assert.equal(stopped, 3);
 assert.equal(ui.selfView.srcObject, null);
 assert.equal(ws.sent.at(-1), "stop");
+
+// A backgrounded lesson must never send stop or start a second GPU.
+const visible = show => { browser.document.hidden = !show; events.visibilitychange(); };
+const tick = () => new Promise(resolve => setImmediate(resolve));
+ui.gpu.checked = ui.balance.checked = ui.startMuted.checked = true;
+ui.setup.onchange();
+await ui.begin.onclick();
+const first = ws, room = ws.url.searchParams.get("room");
+assert.match(room, /^[a-f0-9-]{36}$/);
+assert.equal(ws.url.searchParams.has("resume"), false);
+visible(false);
+events.pagehide();
+assert.deepEqual(first.sent, ["detach"]);
+visible(true);
+events.pageshow();
+await tick();
+assert.notEqual(ws, first);
+assert.equal(ws.url.searchParams.get("room"), room);
+assert.equal(ws.url.searchParams.get("resume"), "1");
+first.onclose();
+first.emit("error", {message:"stale"});
+ws.emit("ready", {rate:24000, gpu:true});
+assert.deepEqual(ws.sent, []);
+let micStops = 0;
+track.stop = () => micStops++;
+browser.navigator.mediaDevices.getUserMedia = async options => options.video ? videoOnly(options) :
+  {getTracks:() => [track], getAudioTracks:() => [track]};
+await ui.talk.onclick();
+await ui.camera.onclick();
+ws.emit("audio", {...audio,id:9});
+visible(false);
+assert.equal(micStops, 1);
+assert.equal(ui.selfView.srcObject, null);
+assert.equal(ws.sent.at(-1), "detach");
+assert.equal(played.at(-1).stopped, true);
+visible(true);
+await tick();
+ws.emit("ready", {rate:24000, gpu:true});
+await tick();
+assert.deepEqual(ws.sent, ["start"]);
+await ui.talk.onclick();
+let retry;
+browser.setTimeout = fn => { retry = fn; };
+ws.readyState = 3;
+ws.onclose();
+retry();
+await tick();
+assert.equal(ws.url.searchParams.get("room"), room);
+assert.equal(ws.url.searchParams.get("resume"), "1");
+ws.emit("ready", {rate:24000, gpu:true});
+assert.deepEqual(ws.sent, []);
+ws.readyState = 3;
+ws.onclose();
+const requests = [];
+browser.fetch = async (url, options) => { requests.push([url, options]); return {ok:true}; };
+ui.finish.onclick();
+assert.equal(requests[0][0], "/api/live/stop?room=" + room);
+assert.equal(requests[0][1].method, "POST");
+assert.equal(requests[0][1].keepalive, true);
+assert.equal(storage.size, 0);
+
+// A reload waits until visible, even if only the server has the renewed Google grant.
+storage.set("camille.room", JSON.stringify({room, provider:"openai"}));
+visible(false);
+browser.fetch = async () => ({ok:true, json:async () => ({owner:true, openai:true, colab:true, linked:false})});
+browser.AudioContext = class extends AudioContext {
+  state = "suspended";
+  resume() { if (this.gesture) this.state = "running"; }
+};
+const old = ws;
+await vm.runInContext("loadOptions()", browser);
+assert.equal(ws, old);
+visible(true);
+assert.equal(ws.url.searchParams.get("room"), room);
+assert.equal(ws.url.searchParams.get("resume"), "1");
+ws.emit("ready", {rate:24000, gpu:true});
+assert.equal(ui.talk.textContent, "소리 켜기");
+ctx.gesture = true;
+await ui.talk.onclick();
+assert.equal(ui.talk.textContent, "마이크 켜기");
+assert.deepEqual(ws.sent, []);
+for (let i=0; i<3; i++) {
+  const previous = ws;
+  retry = undefined;
+  ws.onclose();
+  assert.ok(retry);
+  retry();
+  assert.notEqual(ws, previous);
+  assert.equal(ws.url.searchParams.get("resume"), "1");
+}
+retry = undefined;
+ws.onclose();
+assert.equal(retry, undefined);
+assert.equal(ui.talk.textContent, "다시 연결");
+await ui.talk.onclick();
+assert.equal(ws.url.searchParams.get("room"), room);
+ui.finish.onclick();
+assert.equal(ws.sent.at(-1), "stop");
+
+// A superseded mobile tab must not compete with the new tab or send a stop.
+browser.fetch = async (url, options) => { requests.push([url, options]); return {status:410, ok:false}; };
+ui.gpu.checked = ui.balance.checked = true;
+ui.setup.onchange();
+await ui.begin.onclick();
+ws.readyState = 3;
+retry = undefined;
+ws.onclose({code:4001});
+assert.equal(retry, undefined);
+assert.equal(requests.length, 1);
+assert.equal(storage.size, 0);
+
+// A stop POST can arrive before the browser completes the initial upgrade.
+ui.balance.checked = true;
+ui.setup.onchange();
+await ui.begin.onclick();
+ws.readyState = WebSocket.CONNECTING;
+ui.finish.onclick();
+assert.equal(requests[1][0], "/api/live/stop?room=" + ws.url.searchParams.get("room"));
+ws.readyState = WebSocket.OPEN;
+ws.onopen();
+await tick();
+assert.deepEqual(ws.sent, ["stop"]);
+assert.equal(ui.status.textContent, "연습을 마쳤어요.");
+assert.equal(ui.selfView.srcObject, null);
+
+assert.equal(ui.diagnostics.hidden, false);
+const calls = [];
+browser.fetch = async (url, options) => {
+  calls.push([url, options.cache]);
+  return {ok:true, json:async () => ({
+    busy:true, hasLease:true, phase:"renderer", returnBy:Date.now()+300000, alarm:Date.now()+300000,
+    recent:[{at:1, event:"lesson.detach"}, {at:2, event:"private"}],
+  })};
+};
+await ui.diagnostics.ontoggle();
+assert.equal(calls.length, 0);
+ui.diagnostics.open = true;
+await ui.diagnostics.ontoggle();
+assert.deepEqual(calls, [["/api/diagnostics","no-store"]]);
+assert.match(ui.connectionState.textContent, /얼굴.*복귀/);
+assert.match(ui.connectionEvents.textContent, /연결 대기/);
+assert.doesNotMatch(ui.connectionEvents.textContent, /private/);
+browser.fetch = async () => ({ok:false, status:401});
+await ui.refreshStatus.onclick();
+assert.equal(ui.connectionEvents.textContent, "");
+assert.match(ui.connectionState.textContent, /로그인/);

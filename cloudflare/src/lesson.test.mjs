@@ -12,7 +12,7 @@ const hooks = registerHooks({
       "./voice.js": `export const openVoice=(env,provider,emit,continuous)=>{
         if (continuous) env.emit=emit;
         emit({type:"ready",rate:24000});
-        return {close(){}};
+        return { close(){},camera(){},interrupt(){},start(){},end(){} };
       }`,
       "./cache.js": "export const cacheAccess=env=>env.cache",
       "./kernel.js": "export const openRenderer=(connection,status,cache)=>cache.open()",
@@ -48,6 +48,28 @@ function scenario(t, receipt, replies) {
   });
   return { lesson, requests, advance: () => { now += 60000; }, state: () => [lease?.due, lease?.attempts, alarm] };
 }
+
+test("diagnostics expose 24 recent lifecycle events without opening a lesson or revealing its receipt", async t => {
+  const { lesson, requests } = scenario(t, { owned: true }, []);
+  const kv = new Map();
+  lesson.storage.kv = { get: k => kv.get(k), put: (k, v) => kv.set(k, v) };
+  lesson.storage.getAlarm = () => 60;
+  t.mock.method(console, "log", () => {});
+  for (let i = 0; i < 26; i++) lesson.log("lesson.start", { gpu:true });
+  lesson.log("lesson.detach", { stage:"gpu" });
+  const url = "https://example.test/api/diagnostics";
+  assert.equal((await lesson.fetch(new Request(url))).status, 403);
+  const headers = { "x-lesson-sub":"owner" };
+  assert.equal((await lesson.fetch(new Request(url, { headers, method:"POST" }))).status, 403);
+  const response = await lesson.fetch(new Request(url, { headers }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+  assert.deepEqual(await response.json(), {
+    busy:false, phase:null, returnBy:null, hasLease:true, alarm:60,
+    recent:[{at:1, event:"lesson.detach"}, ...Array(23).fill({at:1, event:"lesson.start"})],
+  });
+  assert.deepEqual(requests, []);
+});
 
 for (const mode of ["stop during creation", "stop during setup", "setup failure", "render failure", "success", "renew", "denied"]) {
   test("GPU mode waits for Colab before starting voice: " + mode, async t => {
@@ -152,6 +174,123 @@ for (const mode of ["stop during creation", "stop during setup", "setup failure"
     assert.deepEqual(state(), [undefined, undefined, undefined]);
     assert.equal(lesson.busy, false);
     assert.equal(close.mock.callCount(), ["success", "renew", "denied", "render failure", "stop during setup"].includes(mode) ? 1 : 0);
+  });
+}
+
+for (const mode of ["resume", "detached ready", "renew detached", "expiry", "restart", "owner stop", "legacy"]) {
+  test("GPU phone transport: " + mode, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const spec = { accelerator: "T4", variant: "VARIANT_GPU", shape: "SHAPE_STANDARD" };
+    const pending = Promise.withResolvers(), started = Promise.withResolvers();
+    const json = Response.json.bind(Response);
+    const replies = [
+      json({ name: "subscription", tier: "SUBSCRIPTION_TIER_PRO" }),
+      json({ runtimeSpecs: [{ key: spec, eligible: true }] }),
+      url => { started.resolve("runtimes/" + url.searchParams.get("runtimeId")); return pending.promise; },
+    ];
+    const { lesson, requests, state, advance } = scenario(t, undefined, replies);
+    const tasks = [];
+    lesson.ctx.waitUntil = task => tasks.push(task);
+    const render = t.mock.fn(async () => []);
+    lesson.env.cache = { open: () => ({ render }) };
+    if (mode === "renew detached") {
+      lesson.env.refresh = "fixture";
+      lesson.env.renew = () => ({ token: "renewed", expires: Date.now() + 3600000 });
+    }
+    globalThis.WebSocketPair = class {
+      constructor() {
+        const socket = Object.assign(new EventTarget(), {
+          readyState: 1, sent: [], accept() {}, close() { this.readyState = 3; },
+          send(value) { this.sent.push(JSON.parse(value)); },
+          push(type) { this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type }) })); },
+        });
+        return [socket, socket];
+      }
+    };
+    t.after(() => { delete globalThis.WebSocketPair; });
+    t.mock.method(globalThis, "Response", function (_, init) { return init; });
+    const room = crypto.randomUUID();
+    const query = "?gpu=1&continuous=1&provider=gemini" + (mode === "legacy" ? "" : "&room=" + room);
+    const resume = query + "&resume=1";
+    const fetch = (path, sub = "owner", method = "GET") => lesson.fetch(
+      new Request("https://example.test/api/live" + path, { method, headers: { "x-lesson-sub": sub } }));
+    const stop = sub => fetch("/stop?room=" + room, sub, "POST");
+    assert.equal((await fetch(resume)).status, 410);
+    const first = (await fetch(query)).webSocket;
+    const name = await started.promise;
+    const runtime = { name, runtimeSpec: spec, version: "2026.07", connectionInfo: {
+      url: "https://example.test/", token: "example", expireTime: new Date(3600000).toISOString(),
+    }};
+    if (mode !== "legacy") first.push("detach");
+    first.dispatchEvent(new Event("close"));
+    if (mode !== "legacy") replies.push(json(runtime));
+    replies.push(json(runtime), json({}), json({ error: { code: 404, status: "NOT_FOUND" } }, { status: 404 }));
+    let second;
+    if (mode === "resume") {
+      assert.equal((await fetch(query)).status, 409);
+      assert.equal((await fetch(resume, "other")).status, 410);
+      assert.equal((await fetch(resume.replace(room, crypto.randomUUID()))).status, 410);
+      assert.equal((await fetch(resume.replace("gemini", "openai"))).status, 410);
+      assert.equal((await fetch(resume.replace("continuous=1", "continuous=0"))).status, 410);
+      second = (await fetch(resume)).webSocket;
+      assert.deepEqual(second.sent.at(-1), first.sent.at(-1));
+      first.push("stop");
+    }
+    pending.resolve(json({ name: op, done: true, response: runtime }));
+    await Promise.all(tasks);
+    if (mode !== "legacy" && !second) {
+      assert.equal(lesson.env.emit, undefined);
+      assert.equal(state()[2], 10 * 60000 + 1);
+      assert.equal(requests.includes("DELETE"), false);
+    }
+    if (mode === "resume" || mode === "detached ready" || mode === "renew detached") {
+      second ??= (await fetch(resume)).webSocket;
+      await Promise.all(tasks);
+      const ready = { type: "ready", rate: 24000, gpu: true };
+      assert.deepEqual(second.sent.at(-1), ready);
+      assert.equal(state()[2], 55 * 60000 + 1);
+      const emit = lesson.env.emit;
+      second.push("start");
+      if (mode === "renew detached") for (let i = 0; i < 54; i++) advance();
+      second.dispatchEvent(new Event("error"));
+      if (mode === "renew detached") {
+        await Promise.all(tasks);
+        assert.equal(state()[2], 55 * 60000 + 1);
+        advance();
+        await lesson.alarm();
+        assert.equal(state()[2], 64 * 60000 + 1);
+      }
+      emit({ type: "audio", data: btoa("a".repeat(7680)) });
+      assert.equal(render.mock.callCount(), 0);
+      const third = (await fetch(resume)).webSocket;
+      assert.deepEqual(third.sent, [ready]);
+      await Promise.all(tasks);
+      if (mode === "renew detached") assert.equal(state()[2], 110 * 60000 + 1);
+      const fourth = (await fetch(resume)).webSocket;
+      third.dispatchEvent(new Event("close"));
+      third.push("stop");
+      fourth.push("start");
+      assert.equal(lesson.env.emit, emit);
+      emit({ type: "audio", data: "AP8=" });
+      assert.equal(fourth.sent.at(-1).type, "audio");
+      fourth.push("stop");
+    } else if (mode === "owner stop") {
+      assert.equal((await stop("other")).status, 410);
+      assert.equal((await stop("owner")).status, 204);
+    } else if (mode === "expiry" || mode === "restart") {
+      const active = mode === "restart" ? new Lesson(lesson.ctx, lesson.env) : lesson;
+      for (let i = 0; i < 9; i++) advance();
+      await active.alarm();
+      assert.equal(requests.includes("DELETE"), false);
+      advance();
+      await active.alarm();
+      await active.alarm();
+    }
+    await Promise.all(tasks);
+    assert.equal((await fetch(resume)).status, 410);
+    assert.deepEqual(state(), [undefined, undefined, undefined]);
+    assert.equal(requests.filter(v => v === "POST").length, 1);
+    assert.equal(requests.filter(v => v === "DELETE").length, 1);
   });
 }
 

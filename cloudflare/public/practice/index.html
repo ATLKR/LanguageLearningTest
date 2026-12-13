@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#faf7f0">
   <title>Camille · 프랑스어 화상 수업</title>
-  <link rel="preload" as="image" href="./camille.webp">
+  <link rel="preload" as="image" href="./studio.webp">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./live.js"></script>
 </head>
@@ -79,7 +79,7 @@
           <label class="toggle" id="quiet">마이크 끄고 시작<input id="startMuted" type="checkbox" role="switch"></label>
           <p class="note" id="micNotice">마이크를 켜면 주변 소리도 전송돼요. 카메라는 수업 중 직접 켤 수 있어요.</p>
           <button class="primary" id="begin" aria-describedby="micNotice cost" disabled>대화 시작</button>
-          <p class="note" id="cost">연결 중 API 이용료가 발생할 수 있어요. 화면을 벗어나면 대화가 끝나요.</p>
+          <p class="note" id="cost">연결 중 API 이용료가 발생할 수 있어요.</p>
         </div>
       </section>
 
@@ -106,8 +106,34 @@
     </div>
   </div>
   <footer>
+    <details id="preview" class="note" hidden>
+      <summary>표정과 손동작 미리 보기</summary>
+      <div id="gestures" role="group" aria-label="카미유 동작 선택">
+        <button data-expression="smile">미소</button>
+        <button data-expression="surprised">놀람</button>
+        <button data-expression="curious">호기심</button>
+        <button data-expression="nod">끄덕이기</button>
+        <button data-gesture="wave" data-expression="smile">손 인사</button>
+        <button data-gesture="one">하나</button>
+        <button data-gesture="two">둘</button>
+        <button data-gesture="three">셋</button>
+        <button data-gesture="open_palm">손바닥</button>
+        <button data-gesture="thumbs_up" data-expression="smile">엄지 척</button>
+      </div>
+      <p id="previewNote" role="status">기기에서만 재생해요. 미리 보기를 접으면 수업 설정으로 돌아가요.</p>
+    </details>
+    <details id="diagnostics" class="note" hidden>
+      <summary>연결 진단</summary>
+      <div>
+        <strong id="connectionState" role="status"></strong>
+        <button id="refreshStatus" type="button">새로고침</button>
+      </div>
+      <p id="connectionEvents" tabindex="0" aria-label="최근 연결 기록"></p>
+    </details>
     <details id="privacy" class="note">
       <summary>개인정보 처리방침</summary>
+      <p>연결 진단에는 최근 24건의 수업 연결·GPU 처리 단계와 시각을 보관해요. Cloudflare 로그와 추적에는 요청 상태와 처리 시간이 기록돼요. 진단 기록에 음성, 영상, 대화 내용은 저장하지 않아요.</p>
+      <p>정밀 립싱크 수업 중 다른 앱으로 전환하면 마이크와 카메라 전송이 멈춰요. 10분 안에 돌아오면 같은 수업에 다시 연결하고 마이크는 이전 설정을 따라요. 새로고침하면 음소거로 연결해요. 카메라는 직접 다시 켜야 해요. 수업을 이어가도록 탭에 임시 수업 번호와 모델 이름을 저장해요. GPU가 필요 없을 때는 ‘종료’를 눌러 주세요.</p>
       <p>Camille은 개인용 회화 연습 서비스입니다. Cloudflare Worker가 계정과 이용 권한을 확인하고, 브라우저는 서명된 로그인 쿠키를 최대 30일 보관해요.</p>
       <p>정밀 립싱크는 일반 로그인과 별도로 Google 계정·이메일 확인과 Colab 런타임 관리 권한을 요청해요. 브라우저는 이메일과 접근 토큰, 발급된 갱신 토큰을 암호화된 쿠키에 최대 1시간 보관해요. 로그아웃하면 로그인 쿠키와 Google 연결 쿠키를 지워요.</p>
       <p>오프라인 액세스에 동의하면 정밀 립싱크 대화 중에만 갱신 토큰을 사용해 연결을 유지해요. 대화 전에는 정밀 립싱크를 선택하고 ‘Google 연결 갱신’을 눌러 직접 갱신할 수 있어요.</p>
@@ -119,7 +145,7 @@
       <summary>Camille 소개 및 라이선스</summary>
       <p>Camille은 AI로 만든 가상의 프랑스어 튜터입니다. 얼굴의 입체 구조는 MediaPipe로 만들었어요. 정밀 립싱크에는 <a href="https://huggingface.co/Lumonopolis/lipsync-2d" rel="noreferrer">Lumonopolis/lipsync-2d</a>의 가중치를 PyTorch용으로 변환해 사용합니다. <a href="https://www.apache.org/licenses/LICENSE-2.0" rel="noreferrer">Apache 2.0</a> ·  <a href="./three-license.txt">Three.js 라이선스</a></p>
     </details>
-    <a class="logout" href="/auth/logout">로그아웃</a>
+    <a id="logout" class="logout" href="/auth/logout">로그아웃</a>
   </footer>
   <noscript>대화를 시작하려면 JavaScript를 허용해 주세요.</noscript>
 </main>

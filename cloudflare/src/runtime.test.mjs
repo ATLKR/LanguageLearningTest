@@ -42,6 +42,8 @@ function scenario(t, responses) {
 }
 
 test("polls one creation and verifies deletion by the matching runtime ID", async t => {
+  const records = [];
+  t.mock.method(console, "log", (...args) => records.push(args));
   const { start, receipts, requests } = scenario(t, [
     account, eligible, { name: op }, runtime => ({ name: op, done: true, response: runtime }),
     runtime => runtime, runtime => runtime, {}, gone,
@@ -55,6 +57,26 @@ test("polls one creation and verifies deletion by the matching runtime ID", asyn
     "GET /v1beta/subscription", "GET /v1beta/runtimespecs", "POST /v1beta/runtimes", "GET /v1/" + op,
     "GET /v1beta/" + name, "GET /v1beta/" + name, "DELETE /v1beta/" + name, "GET /v1beta/" + name,
   ]);
+  assert.deepEqual(records.map(([r]) => r.stage),
+    ["subscription", "specs", "create", "poll", "connect", "inspect", "delete", "verify"]);
+  assert.equal(records.at(-1)[0].status, 404);
+  assert.ok(records[3][0].elapsedMs >= 0);
+  for (const [entry, ...extra] of records) {
+    assert.equal(extra.length, 0);
+    const { event, stage, ...measurements } = entry;
+    assert.equal(event, "colab.http");
+    assert.ok(Object.values(measurements).every(Number.isFinite));
+    assert.ok(measurements.durationMs >= 0);
+  }
+});
+
+test("a failed transport never logs the request, credentials or raw exception", async t => {
+  const records = [];
+  t.mock.method(Date, "now", () => 1);
+  t.mock.method(console, "log", (...args) => records.push(args));
+  t.mock.method(globalThis, "fetch", async () => { throw Error("private"); });
+  await assert.rejects(() => release("example", { name, gpu, owned: true }), /요청 결과/);
+  assert.deepEqual(records, [[{ event: "colab.http", stage: "inspect", status: 0, durationMs: 0 }]]);
 });
 
 test("rejects free accounts, ineligible GPU, access denial and ambiguous POST without fallback or retry", async t => {

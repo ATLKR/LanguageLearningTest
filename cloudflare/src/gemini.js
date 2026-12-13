@@ -1,4 +1,4 @@
-import { modes } from "./teacher.js";
+import { modes, expressions, gestures, avatarCue } from "./teacher.js";
 
 export const tools = [
   { googleSearch: {} },
@@ -10,6 +10,17 @@ export const tools = [
       type: "OBJECT",
       properties: { mode: { type: "STRING", enum: modes } },
       required: ["mode"],
+    },
+  }, {
+    name: "show_cue",
+    description: "Perform one brief expression and hand gesture together just before speaking. Use neutral or none for the unused part.",
+    behavior: "BLOCKING",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        expression: { type: "STRING", enum: expressions }, gesture: { type: "STRING", enum: gestures },
+      },
+      required: ["expression", "gesture"],
     },
   }] },
 ];
@@ -24,9 +35,11 @@ export function handleTools(event, send, emit, setMode) {
       const { id, name, args } = call ?? {};
       if (typeof id !== "string" || !id || seen.has(id)) continue;
       seen.add(id);
-      const valid = name === "set_mode" && typeof args?.mode === "string" &&
+      const cue = name === "show_cue" && args && Object.keys(args).length === 2 && avatarCue(args);
+      if (cue) emit(cue);
+      const valid = cue || name === "set_mode" && typeof args?.mode === "string" &&
         Object.keys(args).length === 1 && setMode(args.mode);
-      const response = valid ? { result: "ok" } : { error: "Unsupported function or invalid mode" };
+      const response = valid ? { result: "ok" } : { error: "Unsupported function or invalid arguments" };
       functionResponses.push({ id, name, response });
     }
     if (functionResponses.length) send({ toolResponse: { functionResponses } });

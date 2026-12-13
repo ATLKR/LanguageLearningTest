@@ -1,7 +1,8 @@
 import { handleAuth, readSession } from "./src/auth.js";
 import { googleLink, readLink } from "./src/link.js";
 import { cacheRequest } from "./src/cache.js";
-export { Lesson } from "./src/lesson.js";
+import { Lesson, ROOM } from "./src/lesson.js";
+export { Lesson };
 
 const json = (data, status = 200) => Response.json(data, {
   status, headers: { "cache-control": "no-store" },
@@ -11,10 +12,14 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
-    if (path === "/healthz") return json({ ok: true });
+    if (path === "/healthz") {
+      console.log({ event: "worker.health" });
+      return json({ ok: true });
+    }
     if (url.origin !== env.PUBLIC_ORIGIN) return json({ error: "invalid_origin" }, 403);
     if (path.startsWith("/api/cache/")) return cacheRequest(request, env);
-    if (path === "/api/live" && request.headers.get("Origin") !== env.PUBLIC_ORIGIN) {
+    const stop = path === "/api/live/stop";
+    if ((path === "/api/live" || stop) && request.headers.get("Origin") !== env.PUBLIC_ORIGIN) {
       return json({ error: "invalid_origin" }, 403);
     }
     if (path.startsWith("/auth/")) {
@@ -32,7 +37,7 @@ export default {
       const headers = new Headers(asset.headers);
       headers.set("Referrer-Policy", "no-referrer");
       headers.set("Permissions-Policy", "microphone=(self), camera=(self)");
-      if (asset.ok && ["/practice/camille.webp", "/practice/expression.webp"].includes(path)) {
+      if (asset.ok && ["/practice/studio.webp", "/practice/camille.webp", "/practice/expression.webp"].includes(path)) {
         headers.set("Cache-Control", "public, max-age=86400");
       } else {
         headers.set("Cache-Control", "no-cache");
@@ -53,25 +58,50 @@ export default {
     if (!owner) return json({ error: "owner_only" }, 403);
     if (path.startsWith("/colab/")) return googleLink(request, env, session);
 
+    const headers = { "x-lesson-sub": session.sub };
+    const forward = async (action, extra) => {
+      const internal = new Request(url, { method: request.method, headers: { ...headers, ...extra } });
+      const response = await env.LESSON.getByName("owner").fetch(internal);
+      console.log({ event: "worker." + action, status: response.status });
+      return response;
+    };
+    if (path === "/api/diagnostics") {
+      if (request.method !== "GET") return json({ error: "get_required" }, 405);
+      url.search = "";
+      return forward("diagnostics");
+    }
+    const params = url.searchParams;
+    const room = params.get("room");
+    const validRoom = ROOM.test(room) && params.getAll("room").length === 1;
+    if (stop) {
+      if (request.method !== "POST") return json({ error: "post_required" }, 405);
+      if (!validRoom || params.size !== 1) return json({ error: "invalid_room" }, 400);
+      return forward("stop");
+    }
+    if (path !== "/api/options" && path !== "/api/live") return json({ error: "not_found" }, 404);
     const colab = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_OWNER_EMAIL);
     const link = colab && await readLink(request, env, session);
     const linked = Boolean(link && link.expires > Date.now() + 20 * 60000);
     const openai = !!env.OPENAI_API_KEY;
     const gemini = !!env.GEMINI_API_KEY;
     if (path === "/api/options") return json({ owner, openai, gemini, colab, linked, renewable: !!link?.refresh });
-    if (path !== "/api/live") return json({ error: "not_found" }, 404);
     if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return json({ error: "websocket_required" }, 426);
     }
-    const provider = url.searchParams.get("provider");
-    const gpu = url.searchParams.get("gpu");
-    if (!["gemini", "openai"].includes(provider) || !["0", "1"].includes(gpu)) {
+    const provider = params.get("provider");
+    const gpu = params.get("gpu");
+    const resume = params.has("resume");
+    if (!["gemini", "openai"].includes(provider) || !["0", "1"].includes(gpu) ||
+        (resume && params.get("resume") !== "1") ||
+        ((resume || room !== null) && (!validRoom || gpu !== "1" || params.get("continuous") !== "1")) ||
+        [...params.keys()].some(k => !["provider", "gpu", "continuous", "room", "resume"].includes(k) || params.getAll(k).length !== 1)) {
       return json({ error: "invalid_options" }, 400);
     }
-    if (gpu === "1" && !linked) return json({ error: "link_colab" }, 403);
+    // Resume can only bind to an existing owner session. Only a new allocation needs the grant.
+    if (gpu === "1" && !resume && !linked) return json({ error: "link_colab" }, 403);
     if (!(provider === "openai" ? openai : gemini)) return json({ error: "provider_unavailable" }, 503);
-    const internal = new Request(request);
-    internal.headers.set("x-lesson-sub", session.sub);
-    return env.LESSON.getByName("owner").fetch(internal);
+    const upgrade = { Upgrade: "websocket" };
+    if (gpu === "1" && !resume) upgrade.Cookie = request.headers.get("Cookie");
+    return forward(resume ? "resume" : "start", upgrade);
   },
 };

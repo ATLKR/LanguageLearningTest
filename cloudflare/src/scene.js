@@ -1,8 +1,9 @@
 import * as THREE from 'three'
-import { vertices, indices } from './camille.json'
+import face from './camille.json' with { type: 'json' }
+import { createHand } from './hand.js'
 
 // The two exposures of the original character are already lit. Calibrate both
-// to the portrait camera, including the window and shelves behind the head.
+// to the original face mesh so the Colab lip coordinates stay unchanged.
 const width = 1122, height = 1402, distance = 2250
 const { sin, exp, PI } = Math
 const { damp } = THREE.MathUtils
@@ -33,7 +34,8 @@ const fragmentShader = `
     float eyes = lid(vec2(416.,544.)) + lid(vec2(644.,533.));
     float lips = 1. - smoothstep(.82, 1.2, length((resting/referenceW - vec2(555.,780.)) / vec2(135.,61.)));
     vec2 size = vec2(1122.,1402.)*referenceW;
-    vec4 skin = texture2D(portrait, resting / size);
+    vec2 studio = mat2(.758765,-.001264,.000559,.7463547)*(resting/referenceW) + vec2(227.633566,163.0555);
+    vec4 skin = texture2D(portrait, studio / 1254.);
     vec4 detail = texture2D(expression, talking / size);
     gl_FragColor = mix(skin, detail, max(eyes, lips * smoothstep(.04,.42,jaw)));
     #include <colorspace_fragment>
@@ -43,7 +45,7 @@ const fragmentShader = `
 export async function createCamille(canvas) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const loader = new THREE.TextureLoader()
-  const [portrait, expression] = await Promise.all(['camille','expression'].map(name => loader.loadAsync('./' + name + '.webp')))
+  const [portrait, expression] = await Promise.all(['studio','expression'].map(name => loader.loadAsync('./' + name + '.webp')))
   for (const map of [portrait, expression]) {
     map.flipY = false
     map.colorSpace = THREE.SRGBColorSpace
@@ -55,17 +57,28 @@ export async function createCamille(canvas) {
   const uniforms = {portrait:{value:portrait}, expression:{value:expression}, blink:{value:0}, jaw:{value:0}}
   const skin = new THREE.ShaderMaterial({uniforms, vertexShader, fragmentShader, side:THREE.DoubleSide})
   const shape = new THREE.BufferGeometry()
+  const { vertices, indices } = face
   const uv = [], articulation = [], points = []
   let packetSize = 1
   // MediaPipe 3D landmarks + fitted hair, shoulders and room. Per vertex:
   // x, y, depth, head influence in percent, three offsets for jaw opening.
   for (let i = 0; i < vertices.length; i += 7) {
-    const [x,y,z,h,dx,dy,dz] = vertices.slice(i,i+7)
+    const [u,v,z,h,dx,dy,dz] = vertices.slice(i,i+7)
+    // Extend only the stationary outer rim for the wider studio portrait.
+    const x = !h && u===0 ? -296 : !h && u===width ? 1346 : u
+    const y = !h && v===0 ? -212 : !h && v===height ? 1455 : v
     const scale = 1 - z / distance
     const lip = Math.max(0, 1 - ((x-555)/135)**2 - ((y-779)/62)**2)
+    // Weights peak around each pupil and taper to zero before the glasses.
+    const [cx,cy] = x < 530 ? [421,538] : [641,525]
+    const eye = Math.max(0, 1 - ((x-cx)/45)**2 - ((y-cy)/26)**2)
+    const lid = eye * Math.max(-1,Math.min(1,(cy-y)/12))
+    const brow = Math.max(0, 1 - ((x-cx)/92)**2 - ((y-cy+65)/30)**2)
+    const corner = Math.max(0,1-((Math.abs(x-555)-96)/78)**2-((y-768)/74)**2)
     const offset = i < 468*7 && y >= 700 ? packetSize : 0
     if (offset) packetSize += 3
-    points.push({x:(x-width/2)*scale, y:(height/2-y)*scale, z, h:h/100, dx, dy, dz, lip, offset})
+    points.push({x:(x-width/2)*scale, y:(height/2-y)*scale, z, h:h/100, dx, dy, dz,
+      lip, offset, eye, lid, brow, corner, cx:cx-width/2})
     uv.push(x,y)
     articulation.push(x+dx,y+dy)
   }
@@ -90,10 +103,11 @@ export async function createCamille(canvas) {
     cavity.attributes.uv.setXY(i,(554+x)/width,y/height)
   }
   scene.add(mouth)
+  const hand = createHand(scene)
   const resize = new ResizeObserver(() => {
     if (!canvas.clientHeight) return
     camera.aspect = canvas.clientWidth / canvas.clientHeight
-    const view = Math.min(height-35, (width-40)/camera.aspect)
+    const view = Math.min(1610,1570/camera.aspect)
     camera.fov = 360/PI * Math.atan(view/(2*distance))
     camera.updateProjectionMatrix()
     renderer.setSize(canvas.clientWidth,canvas.clientHeight,false)
@@ -101,49 +115,72 @@ export async function createCamille(canvas) {
   resize.observe(canvas)
   const angle = new THREE.Euler(), rotation = new THREE.Quaternion()
   const pivot = new THREE.Vector3(-24,84,-165), pt = new THREE.Vector3()
-  let last = 0, nextBlink = 2.4, nodAt = -4, voiced = 0, lastVoice = 0
+  let last = 0, nextBlink = 2.4, nodAt = -4, voiced = 0, lastVoice = -4
+  let focus = 0, glance = 0, thinkingAt, nodSize = 0
+  let smile = 0, surprise = 0, curious = 0
   let jaw = 0, round = 0, attention = 0, emphasis = 0, move = 1
   const start = performance.now()
   return {
-    update({speaking,listening,volume,vowel,userVoice,pose:gpu,mode='conversation'}) {
+    update({speaking,listening,volume,vowel,userVoice,pose:gpu,mode='conversation',thinking,resumed,cue}) {
       const now = performance.now()
       if (document.hidden || !canvas.clientHeight || now-last < (speaking ? 28 : 39)) return
       const dt = Math.min(.1,(now-last)/1000), t = (now-start)/1000
       last = now
+      move = reduced.matches ? 0 : damp(move,mode==='calm' ? .22 : 1,5,dt)
+      const age = (now-cue?.at)/1000
+      const expression = age>=0 && age<1.2 ? cue.expression : 'neutral'
+      smile = damp(smile,expression==='smile' ? move : 0,6,dt)
+      surprise = damp(surprise,expression==='surprised' && age<.72 ? move : 0,10,dt)
+      curious = damp(curious,expression==='curious' ? move : 0,6,dt)
+      if (reduced.matches) smile = surprise = curious = 0
       attention = damp(attention,listening && !speaking ? 1 : 0,3,dt)
       if (gpu && gpu.length !== packetSize) gpu = null
-      jaw = gpu ? gpu[0]/255 : damp(jaw,speaking ? Math.min(1,volume*1.27) : 0,26,dt)
+      jaw = gpu ? gpu[0]/255 : damp(jaw,speaking ? Math.min(1,volume*1.27) : .31*surprise,26,dt)
       round = damp(round,jaw*(.55-vowel),19,dt)
-      const elapsed = t-nextBlink
-      uniforms.blink.value = elapsed < 0 || reduced.matches ? 0 : sin(PI*Math.min(1,elapsed/.19))**.72
-      if (elapsed > .2) nextBlink = t+2.7+Math.random()*3.7
-      // Acknowledge a phrase once, after a pause. userVoice is microphone RMS × 8.
-      if (!listening || speaking || reduced.matches) voiced = 0
-      else if (userVoice>.022*8) {
+      const hearing = listening && !speaking && userVoice > .022*8
+      if (!thinking || hearing || speaking || resumed) thinkingAt = undefined
+      else thinkingAt ??= t
+      const aside = thinkingAt !== undefined && t-thinkingAt < .85
+      glance = damp(glance,aside ? 1 : 0,aside ? 9 : 15,dt)
+      focus = damp(focus,hearing || resumed ? 1 : 0,hearing ? 7 : 4,dt)
+      const elapsed = t-nextBlink, blinkTime = aside ? .26 : .19
+      uniforms.blink.value = elapsed < 0 || reduced.matches ? 0 : sin(PI*Math.min(1,elapsed/blinkTime))**.72
+      if (elapsed > blinkTime) nextBlink = t+2.7+Math.random()*3.7
+      // A light acknowledgment within a long phrase, a fuller one at a pause.
+      if (!listening || speaking || reduced.matches || t-lastVoice > 1) voiced = 0
+      if (hearing) {
         voiced += dt
         lastVoice = t
-      } else if (voiced && t-lastVoice>.25) {
-        if (voiced>.45 && t-nodAt>2) nodAt = t
-        voiced = 0
       }
+      if (voiced>.45 && t-nodAt>2 && (t-lastVoice>.25 || (voiced>=1.6 && voiced-dt<1.6))) {
+        nodSize = hearing ? .044 : .078
+        nodAt = t
+      }
+      if (t-lastVoice>.25) voiced = 0
       uniforms.jaw.value = jaw
-      move = reduced.matches ? 0 : damp(move,mode==='calm' ? .22 : 1,5,dt)
       emphasis = damp(emphasis,speaking ? volume : 0,5,dt)
-      const nod = Math.max(0,t-nodAt)
+      const nod = expression==='nod' ? age : Math.max(0,t-nodAt)
+      const pitch = (expression==='nod' ? .14 : nodSize)*sin(8*nod)*exp(-3.5*nod)
       const breath = move*(sin(1.39*t)+.32*sin(2.27*t))
-      angle.set(move*(.012*sin(t*.83)+.078*sin(8*nod)*exp(-3.5*nod)+.012*emphasis),
-        move*(.024*sin(t*.58)+.009*sin(1.21*t)-.014*emphasis),move*(.016*sin(.67*t)-.023*attention))
+      angle.set(move*(.012*sin(t*.83)+pitch+.012*emphasis+.015*glance)-.055*surprise,
+        move*((1-.7*focus)*(.024*sin(t*.58)+.009*sin(1.21*t))-.014*emphasis+.033*glance),
+        move*(.016*sin(.67*t)-.023*attention+.012*focus)+.069*curious-.043*surprise)
       rotation.setFromEuler(angle)
-      const lean = move*attention*12
+      const lean = move*(attention*12+focus*16)+curious*34-surprise*25
+      const gaze = move*glance*.06*(1-uniforms.blink.value)
+      const lift = move*(3.5*focus+1.5*emphasis)+surprise*17
       function pose(buffer,i,x,y,z,h) {
         pt.set(x,y,z).sub(pivot).applyQuaternion(rotation).add(pivot)
         const shoulders = z > -200 ? Math.max(0,-y/180) : 0
         buffer.setXYZ(i,x+h*(pt.x-x),y+h*(pt.y-y)+breath*h*1.7+(breath+move*emphasis)*shoulders,z+h*(pt.z-z+lean))
       }
       for (let i=0;i<points.length;i++) {
-        const {x,y,z,h,dx,dy,dz,lip,offset:k} = points[i]
+        const {x,y,z,h,dx,dy,dz,lip,offset:k,eye,lid,brow,corner,cx} = points[i]
+        const grin = smile*corner
         if (gpu && k) pose(position,i,x+(gpu[k]-128)/2,y+(gpu[k+1]-128)/2,z+(gpu[k+2]-128)/2,h)
-        else pose(position,i,x+jaw*dx-.57*round*lip*x,y-jaw*dy,z+jaw*dz+28*round*lip,h)
+        else if (eye) pose(position,i,x+eye*gaze*(z+52),y+lid*(6*surprise-2*smile),z-eye*gaze*(x-cx),h)
+        else if (brow) pose(position,i,x,y+brow*(lift+(x<0 ? 12 : 4)*curious),z,h)
+        else pose(position,i,x+jaw*dx-.57*round*lip*x+Math.sign(x)*6*grin,y-jaw*dy+14*grin,z+jaw*dz+28*round*lip-4*grin,h)
       }
       position.needsUpdate = true
       mouth.visible = jaw>.002
@@ -156,12 +193,13 @@ export async function createCamille(canvas) {
         }
         inner.needsUpdate = true
       }
-      const offset = Math.max(0, height/2-541/camera.aspect-12)
-      camera.position.set(move*3*sin(.43*t),Math.min(126,offset),distance)
+      camera.position.set(-35+move*3*sin(.43*t),78,distance)
+      hand.update({cue,now,move,mode})
       renderer.render(scene,camera)
     },
     dispose() {
       resize.disconnect()
+      hand.dispose()
       for (const item of [portrait,expression,skin,shape,cavity,mouth.material,renderer]) item.dispose()
     }
   }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { handleAuth, readSession, FLOW_COOKIE } from "./auth.js";
+import worker from "../index.worker.js";
 
 test("issuer controls token expiry and the signed browser session outlives one week", async t => {
   const now = Math.floor(Date.now() / 1000);
@@ -38,6 +39,37 @@ test("issuer controls token expiry and the signed browser session outlives one w
   }
   assert.match(accepted.headers.get("set-cookie"), /Max-Age=2592000/);
   const request = new Request(env.PUBLIC_ORIGIN, { headers: { cookie } });
+  const room = crypto.randomUUID();
+  const open = "/api/live?provider=gemini&continuous=1&gpu=1&room=" + room;
+  const stop = "/api/live/stop?room=" + room;
+  const send = (path, method = "GET", origin = env.PUBLIC_ORIGIN) => worker.fetch(new Request(
+    env.PUBLIC_ORIGIN + path, { method, headers: { cookie, origin, Upgrade:"websocket", "x-lesson-sub":"spoof" } }
+  ), env);
+  const calls = [];
+  env.LESSON = { getByName: () => ({ fetch(req) {
+    calls.push(req);
+    return new Response(null, { status: 204 });
+  } }) };
+  env.GEMINI_API_KEY = "fixture";
+  assert.equal((await send("/api/diagnostics")).status, 403);
+  assert.equal((await send(stop, "POST")).status, 403);
+  env.OWNER_SUB = "owner";
+  assert.equal((await send(stop, "POST", "https://other.example")).status, 403);
+  assert.equal((await send(stop)).status, 405);
+  assert.equal((await send("/api/live/stop?room=x", "POST")).status, 400);
+  assert.equal((await send(open + "&resume=1&room=" + room)).status, 400);
+  assert.equal((await send(open + "&resume=0")).status, 400);
+  assert.equal((await send(open)).status, 403);
+  assert.equal(calls.length, 0);
+  // An existing lesson may have refreshed its grant since the phone cookie expired.
+  assert.equal((await send(open + "&resume=1")).status, 204);
+  assert.equal((await send(stop, "POST")).status, 204);
+  assert.equal((await send("/api/diagnostics")).status, 204);
+  assert.equal(calls.length, 3);
+  for (const req of calls) {
+    assert.equal(req.headers.get("x-lesson-sub"), "owner");
+    assert.equal(req.headers.has("cookie"), false);
+  }
   const time = t.mock.method(Date, "now", () => (now + week + 86400) * 1000);
   assert.equal((await readSession(env, request)).sub, "owner");
   time.mock.mockImplementation(() => (now + 31 * 86400) * 1000);

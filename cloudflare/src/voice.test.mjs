@@ -25,7 +25,7 @@ function service(t) {
       requests.push(JSON.parse(init.body));
       return Response.json({ status: "completed", output: [{
         type: "function_call", name: "teach", call_id: "turn",
-        arguments: JSON.stringify({ mode: "calm", transcript: "Merci", speech: "Très bien !" }),
+        arguments: JSON.stringify({ mode: "calm", transcript: "Merci", speech: "Très bien !", expression: "neutral", gesture: "none" }),
       }] });
     }
     return { status: 101, webSocket: (first.socket.readyState === 1 ? first : next).socket };

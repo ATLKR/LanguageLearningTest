@@ -52,7 +52,7 @@ h1 { color: var(--teal); font: italic 2rem/1 var(--serif); letter-spacing: -.055
 }
 #clock { display: none; font-variant-numeric: tabular-nums; font-weight: 650; letter-spacing: .05em }
 #clock::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--rust) }
-main:has(#practice:not([hidden])) :is(.language, footer), main:has(#settings[hidden]) .logout { display: none }
+main:has(#practice:not([hidden])) :is(.language, footer > :not(#diagnostics)), main:has(#settings[hidden]) .logout { display: none }
 main:has(#practice:not([hidden])) #clock { display: flex }
 .studio {
   display: grid;
@@ -70,15 +70,15 @@ main:has(#practice:not([hidden])) #clock { display: flex }
   margin-inline: auto;
   overflow: hidden;
   border-radius: 24px;
-  background: #ebded2 url(./camille.webp) center 9% / cover;
+  background: #a59a90 url(./studio.webp) center / cover;
   box-shadow: 0 12px 28px -18px #49331d5c;
 }
 #camille3d { position: absolute; inset: 0; width: 100%; height: 100%; visibility: hidden }
 #screen.live3d #camille3d { visibility: visible }
 #selfView {
-  position: absolute; top: 12px; right: 12px;
-  width: 25%; max-height: 40%;
-  object-fit: contain; transform: scaleX(-1);
+  position: absolute; bottom: 12px; right: 12px; z-index: 1;
+  width: 24%; aspect-ratio: 4/5;
+  object-fit: cover; transform: scaleX(-1);
   border-radius: 14px; border: 2px solid #ffffffcf;
   background: var(--ink); box-shadow: 0 3px 14px #193b3740;
 }
@@ -96,8 +96,9 @@ main:has(#practice:not([hidden])) #clock { display: flex }
 .byline span { font: italic 1.55rem/1 var(--serif); letter-spacing: -.04em; border-right: 1px solid #ffffff80; padding-right: 12px }
 #cut { right: 14px; border-radius: 28px; padding-inline: 15px; gap: 6px; background: #102b28dc; border-color: #ffffff61 }
 #cut:focus-visible { outline-color: white }
+#selfView:not([hidden]) ~ #cut { top: 12px; right: 12px; bottom: auto }
 @container (max-width: 310px) {
-  .byline:has(+ #cut:not([hidden])) span { display: none }
+  .byline:has(+ #cut:not([hidden])) span, #selfView:not([hidden]) ~ .byline span { display: none }
 }
 
 h2 { font: normal clamp(2.15rem, 8vw, 2.85rem)/1.07 var(--serif); letter-spacing: -.05em }
@@ -162,6 +163,13 @@ input { accent-color: var(--teal); margin: 0; width: 18px; height: 18px; flex: n
 footer { display: flex; align-items: baseline; gap: 4px 18px; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 12px 0 }
 footer details[open] { flex: 0 0 100%; padding-bottom: 10px }
 footer p { margin-top: 8px; line-height: 1.75 }
+#diagnostics div { display: flex; align-items: center; gap: 12px; justify-content: space-between; color: var(--ink) }
+#refreshStatus { flex: none; padding-inline: 14px }
+#connectionEvents { overflow: auto; max-height: 14em; white-space: pre-line; font-variant-numeric: tabular-nums }
+main:has(#preview[open]):has(#practice[hidden]) .panel { display: none }
+main:has(#preview[open]):has(#practice[hidden]) .studio { grid-template-columns: 1fr; margin-block: 12px }
+#gestures { display: grid; grid-template-columns: repeat(auto-fit,minmax(78px,1fr)); gap: 6px; color: var(--ink) }
+#gestures button:focus { background: #e4eee6; border-color: var(--teal) }
 summary, .logout { padding-block: 9px }
 .logout { margin-left: auto; color: var(--muted) }
 

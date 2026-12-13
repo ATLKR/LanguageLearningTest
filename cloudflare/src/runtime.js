@@ -1,12 +1,19 @@
 const API = "https://colaboratory.googleapis.com";
 const VERSION = "2026.07";
+const ALLOCATION_MS = 150000;
 const CREATED_NAME = /^runtimes\/camille-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const OPERATION = /^operations(?:\/[A-Za-z0-9_-][A-Za-z0-9._~:+-]*)+$/;
 
-async function api(token, path, { method = "GET", body, deadline = Infinity, beforeDelete = false } = {}) {
+async function api(stage, token, path, { method = "GET", body, deadline = Infinity, beforeDelete = false } = {}) {
   if (typeof token !== "string" || !token || /\s/.test(token)) throw new Error("Google 연결을 확인하세요.");
-  const timeout = Math.min(15000, deadline - Date.now());
+  const started = Date.now();
+  const timeout = Math.min(15000, deadline - started);
   if (timeout <= 0) throw new Error("Colab 할당 확인 시간이 초과됐습니다.");
+  const record = status => {
+    const now = Date.now();
+    console.log({ event: "colab.http", stage, status, durationMs: now - started,
+      ...(Number.isFinite(deadline) && { elapsedMs: now + ALLOCATION_MS - deadline }) });
+  };
   const res = await fetch(API + path, {
     method, redirect: "manual", signal: AbortSignal.timeout(timeout),
     headers: {
@@ -14,9 +21,13 @@ async function api(token, path, { method = "GET", body, deadline = Infinity, bef
       ...(body && { "Content-Type": "application/json" }),
     },
     body: JSON.stringify(body),
-  }).catch(() => { throw new Error("Colab 요청 결과가 확인되지 않았습니다."); });
+  }).catch(() => {
+    record(0);
+    throw new Error("Colab 요청 결과가 확인되지 않았습니다.");
+  });
   const json = /^application\/json(?:\s*;\s*charset="?utf-8"?)?$/i.test(res.headers.get("content-type") || "");
   const data = json && await res.json().catch(() => null);
+  record(res.status);
   if (!res.ok) {
     const failure = new Error(`Colab 요청 실패 (HTTP ${res.status})`);
     const code = data?.error?.code === res.status && data.error.status;
@@ -66,13 +77,13 @@ function checkRuntime(runtime, name, gpu) {
 }
 
 export async function launch(token, gpu = "T4", save, status, isClosed) {
-  const deadline = Date.now() + 150000;
+  const deadline = Date.now() + ALLOCATION_MS;
   status("Colab 구독과 GPU 이용 가능 여부 확인 중");
-  const sub = await api(token, "/v1beta/subscription", { deadline });
+  const sub = await api("subscription", token, "/v1beta/subscription", { deadline });
   if (sub.name !== "subscription" || !["SUBSCRIPTION_TIER_PRO", "SUBSCRIPTION_TIER_PRO_PLUS"].includes(sub.tier)) {
     throw new Error("Colab 유료 구독 혜택을 확인할 수 없습니다.");
   }
-  const list = await api(token, "/v1beta/runtimespecs", { deadline });
+  const list = await api("specs", token, "/v1beta/runtimespecs", { deadline });
   if (!Array.isArray(list.runtimeSpecs) ||
       !list.runtimeSpecs.some(s => s?.eligible === true && matches(s.key, gpu))) {
     throw new Error("선택한 표준 GPU를 이 계정에서 사용할 수 없습니다.");
@@ -89,7 +100,7 @@ export async function launch(token, gpu = "T4", save, status, isClosed) {
   }
   let result;
   try {
-    result = await api(token, `/v1beta/runtimes?requestId=${requestId}&runtimeId=${runtimeId}`, {
+    result = await api("create", token, `/v1beta/runtimes?requestId=${requestId}&runtimeId=${runtimeId}`, {
       method: "POST", deadline,
       body: { runtimeSpec: { variant: "VARIANT_GPU", shape: "SHAPE_STANDARD", accelerator: gpu }, version: VERSION },
     });
@@ -109,15 +120,15 @@ export async function launch(token, gpu = "T4", save, status, isClosed) {
     if (isClosed()) throw new Error("세션이 종료됐습니다.");
     const delay = i < 3 ? 1500 : 4000;
     if (i >= 39 || Date.now() + delay >= deadline) throw new Error("Colab 할당 확인 시간이 초과됐습니다.");
-    status(`Colab GPU 할당 대기 중 · ${Math.floor((Date.now() + 150000 - deadline)/1000)}초`);
+    status(`Colab GPU 할당 대기 중 · ${Math.floor((Date.now() + ALLOCATION_MS - deadline)/1000)}초`);
     await new Promise(resolve => setTimeout(resolve, delay));
     if (isClosed()) throw new Error("세션이 종료됐습니다.");
-    result = await api(token, "/v1/" + op, { deadline });
+    result = await api("poll", token, "/v1/" + op, { deadline });
   }
   checkRuntime(result.response, name, gpu);
   await save({ name, owned: true, gpu });
   if (isClosed()) throw new Error("세션이 종료됐습니다.");
-  const runtime = await api(token, "/v1beta/" + name, { deadline });
+  const runtime = await api("connect", token, "/v1beta/" + name, { deadline });
   checkRuntime(runtime, name, gpu);
   if (!runtime.version && !result.response.version) throw new Error("Colab 이미지 버전을 확인하지 못했습니다.");
   const info = runtime.connectionInfo;
@@ -143,18 +154,18 @@ export async function release(token, receipt) {
   }
   if (op !== undefined) {
     if (owned !== undefined || typeof op !== "string" || !OPERATION.test(op)) throw new Error("Colab 생성 작업이 올바르지 않습니다.");
-    const result = await api(token, "/v1/" + op, { beforeDelete: true });
+    const result = await api("recover", token, "/v1/" + op, { beforeDelete: true });
     if (checkOperation(result, op, name)) return;
     if (!result.done) throw Object.assign(new Error("Colab 할당이 진행 중입니다. 종료가 보류됐습니다."), { retryable: true });
     checkRuntime(result.response, name, gpu);
   } else if (owned !== true) throw new Error("Colab 생성 완료 기록이 없습니다.");
 
   const path = "/v1beta/" + name;
-  const runtime = await api(token, path, { beforeDelete: true });
+  const runtime = await api("inspect", token, path, { beforeDelete: true });
   if (!runtime) return;
   checkRuntime(runtime, name, gpu);
-  const result = await api(token, path, { method: "DELETE" });
-  const after = await api(token, path);
+  const result = await api("delete", token, path, { method: "DELETE" });
+  const after = await api("verify", token, path);
   if (Object.keys(result).length || after !== null) {
     throw new Error("Colab GPU 종료를 확인하지 못했습니다.");
   }

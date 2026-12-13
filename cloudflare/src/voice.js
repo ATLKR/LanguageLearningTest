@@ -7,12 +7,12 @@ const GEMINI = "https://generativelanguage.googleapis.com/ws/google.ai.generativ
 const SILENCE = btoa("\0".repeat(2560)); // 80 ms, mono PCM16 at 16 kHz
 
 // The browser sends paced 16 kHz PCM. Only Astra sees learner media on the OpenAI path.
-export async function openVoice(env, provider, emit, continuous = false) {
+export async function openVoice(env, provider, emit, continuous = false, attached = () => true) {
   const gpt = provider === "openai";
   const key = gpt ? env.OPENAI_API_KEY : provider === "gemini" && env.GEMINI_API_KEY;
   let socket, deadline, clock, drain, waiting, quietTimer;
   let ready = false, talking = false, closed = false;
-  let voiced = false, quietBytes = 0;
+  let voiced = false, quietBytes = 0, pendingCue;
   let speechStarted = false, interrupted = false;
   let handle, goAway = false, queued, lastRenewal = -Infinity;
   let camera = false, lastFrame = -Infinity, mode = "conversation";
@@ -28,6 +28,7 @@ export async function openVoice(env, provider, emit, continuous = false) {
 
   function interrupt() {
     if (!gpt) return;
+    pendingCue = undefined;
     if (request) {
       request.abort();
       request = null;
@@ -72,10 +73,12 @@ export async function openVoice(env, provider, emit, continuous = false) {
         ", without an introduction or explanation: <say>" + result.speech + "</say>";
       // A byte ceiling is conservative across languages for Live's 500-token instruction limit.
       if (new TextEncoder().encode(content).length > 500) {
+        if (result.cue) emit(result.cue);
         caption("tutor", result.speech);
         emit({ type: "status", message: "긴 답변은 자막으로 확인하세요." });
         return emit({ type: "end" });
       }
+      pendingCue = result.cue;
       reading = true;
       send({ type: "session.instructions.append", delegation_id: null, content });
       waiting = setTimeout(() => {
@@ -199,6 +202,10 @@ export async function openVoice(env, provider, emit, continuous = false) {
       }
     }
     clearTimeout(waiting);
+    if (pendingCue) {
+      emit(pendingCue);
+      pendingCue = undefined;
+    }
     emit({ type: "audio", data });
     if (gpt && !closed) {
       clearTimeout(quietTimer);
@@ -222,7 +229,9 @@ export async function openVoice(env, provider, emit, continuous = false) {
     if ((!ready || queued) && (gpt ? event.type === "session.started" : event.setupComplete)) {
       ready = true;
       clearTimeout(deadline);
-      if (gpt) clock = setInterval(() => send({ type: "session.input_audio.append", audio: SILENCE }), 80);
+      if (gpt) clock = setInterval(() => {
+        if (attached()) send({ type: "session.input_audio.append", audio: SILENCE });
+      }, 80);
       if (queued) {
         const buffered = queued;
         queued = undefined;
@@ -280,7 +289,7 @@ export async function openVoice(env, provider, emit, continuous = false) {
         responseModalities: ["AUDIO"],
         speechConfig: { languageCode: "fr-FR", voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } },
       },
-      systemInstruction: { parts: [{ text: teacher + "\nCall set_mode whenever your mode changes, before your next spoken reply. Do not announce or repeat it. Camera frames alone never start a conversation." }] },
+      systemInstruction: { parts: [{ text: teacher + "\nCall set_mode whenever your mode changes, before your next spoken reply. Do not announce or repeat it. Call show_cue once for a requested or useful gesture or expression, otherwise skip it. Camera frames alone never start a conversation." }] },
       tools,
       contextWindowCompression: { slidingWindow: {} },
       sessionResumption: {},
@@ -364,10 +373,11 @@ export async function openVoice(env, provider, emit, continuous = false) {
         clipped = true;
       }
     },
-    end() {
+    end(discard = false) {
       if (!talking || closed) return;
       talking = false;
       if (gpt) {
+        if (discard) recording = false;
         if (recording) void pause();
         else samples.length = 0;
         return;

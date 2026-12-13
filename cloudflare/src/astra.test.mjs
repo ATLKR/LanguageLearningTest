@@ -7,7 +7,8 @@ const turn = {
   history: [{ role: "assistant", content: "Bonjour !" }], audio: "AQD//w==", frames: ["/9j/2Q=="],
 };
 const lesson = { mode: "calm", transcript: "천천히 해 줘", speech: "D’accord, on ralentit." };
-const call = { type: "function_call", name: "teach", call_id: "c1", arguments: JSON.stringify(lesson) };
+const action = { ...lesson, expression: "nod", gesture: "none" };
+const call = { type: "function_call", name: "teach", call_id: "c1", arguments: JSON.stringify(action) };
 
 test("Astra receives one original audio clip and ordered opt-in images, then delivers a single teaching action", async t => {
   const result = { status: "completed", output: [
@@ -18,7 +19,8 @@ test("Astra receives one original audio clip and ordered opt-in images, then del
   ] };
   const request = t.mock.method(globalThis, "fetch", async () => Response.json(result));
   const output = await understand(turn);
-  assert.deepEqual(output, { ...lesson, links: [{ title: "Example", url: "https://example.test/" }] });
+  assert.deepEqual(output, { ...lesson, cue: { type: "cue", expression: "nod", gesture: "none" },
+    links: [{ title: "Example", url: "https://example.test/" }] });
   assert.equal(request.mock.callCount(), 1);
   const [url, init] = request.mock.calls[0].arguments;
   assert.equal(url, "https://api.openai.com/v1/responses");
@@ -56,7 +58,8 @@ test("a hosted search that returns a final answer needs no second API call", asy
 test("malformed or ambiguous results fail closed and the app never echoes provider errors", async t => {
   const fetch = t.mock.method(globalThis, "fetch");
   for (const output of [[], [call, call], [{ ...call, arguments: "{" }], [{ ...call, name: "other" }], [{ ...call, status: "incomplete" }],
-    [{ ...call, arguments: JSON.stringify({ ...lesson, mode: "other" }) }]]) {
+    [{ ...call, arguments: JSON.stringify({ ...action, mode: "other" }) }],
+    [{ ...call, arguments: JSON.stringify({ ...action, gesture: "upload" }) }]]) {
     fetch.mock.mockImplementation(async () => Response.json({ status: "completed", output }));
     await assert.rejects(understand(turn), /Astra/);
   }
