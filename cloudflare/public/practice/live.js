@@ -119,6 +119,9 @@ $('diagnostics').ontoggle = $('refreshStatus').onclick = async () => {
     }
     if (hasLease && !phase) state.push(busy || alarm ? 'GPU 반납 확인 중' : 'Colab에서 GPU 반납 확인 필요')
     if (alarm && alarm !== returnBy) state.push('다음 점검 ' + time(alarm))
+    if (active?.timedFrames) {
+      state.push(`이번 연결에서 입 모양이 ${maxFrameLag * 1000}ms 넘게 늦은 수신 프레임 ${active.lateFrames}/${active.timedFrames}`)
+    }
     state.push(time(Date.now()) + ' 기준')
     summary.textContent = state.join(' · ')
     $('connectionEvents').textContent = recent.filter(({event}) => Object.hasOwn(connections, event))
@@ -360,7 +363,22 @@ function showSources(links, suggestions) {
   panel.hidden = !panel.childElementCount
 }
 
+function duck(s, enabled) {
+  if (!!s.ducked === enabled) return
+  s.ducked = enabled
+  const gain = s.playback.gain, now = s.ctx.currentTime
+  gain.cancelScheduledValues(now)
+  gain.setTargetAtTime(enabled ? .45 : 1, now, .016)
+  if (enabled) gain.setTargetAtTime(1, now + .2, .016) // Restore even if the microphone stalls.
+}
+
+function clearOverlap(s) {
+  duck(s, false)
+  s.overlap.length = 0
+}
+
 function interrupt(s) {
+  clearOverlap(s)
   for (const src of s.sources) {
     src.onended = null
     src.stop()
@@ -368,9 +386,9 @@ function interrupt(s) {
   s.sources.clear()
   s.anchors.clear()
   s.chunks.length = s.video.length = 0
-  s.next = s.loud = s.output = 0
+  s.next = s.output = 0
   s.turn = s.replay = false
-  s.pose = s.cue = null
+  s.pose = s.cue = s.pendingCue = null
   $('user').textContent = $('tutor').textContent = ''
   controls(s)
 }
@@ -394,7 +412,7 @@ function micPacket(s, data) {
   if (active !== s || s.muted || !s.rate || s.ws.readyState !== WebSocket.OPEN) return
   if (s.ws.bufferedAmount > 128000) return s.room ? detach(true) : stop('네트워크가 느려 전송을 중지했어요.')
   s.ws.send(data)
-  // Continuous PCM includes the onset. Require 120 ms above the noise and echo floors.
+  // Continuous PCM preserves the onset while the phone listens for an interruption.
   const samples = new Int16Array(data)
   let energy = 0
   for (const value of samples) energy += value * value
@@ -412,22 +430,35 @@ function micPacket(s, data) {
   const speech = s.input > Math.max(.022, s.noise * 3, s.output * .3)
   if (speech) s.voiceAt = performance.now()
   if (!speech && !s.sources.size) s.noise += .04 * (s.input - s.noise)
-  // The mic worklet emits 40 ms packets. Retain the onset in the Worker.
+  const overlap = s.sources.size || s.turn
+  s.voiced = speech ? s.voiced + 1 : 0
+  s.silence = speech ? 0 : s.silence + 1
+  if (!overlap && s.voiced >= 3) s.level = s.level ? .92 * s.level + .08 * s.input : s.input
+  // ponytail: volume and duration approximate a backchannel until semantic turn signals are available.
+  // Match the Worker's 8-packet pre-roll. Six voiced packets can span two 40 ms gaps.
+  const window = s.overlap
+  if (!overlap || s.silence >= 3) window.length = 0
+  else if (speech || window.length) {
+    window.push(speech)
+    if (window.length > 8) window.shift()
+  }
+  const voiced = window.filter(Boolean).length
+  const sustained = window.length >= 6 && voiced >= .75 * window.length
+  const direct = s.voiced >= 3 && (s.replay || s.voiced > window.length || s.input > s.level * 1.25)
+  const bargeIn = speech && voiced >= 3 && (direct || sustained)
+  duck(s, !bargeIn && voiced >= 3)
   if (s.provider === 'openai') {
-    s.voiced = speech ? (s.voiced || 0) + 1 : 0
-    if (!s.recording && s.voiced >= 3) {
+    if (!s.recording && (bargeIn || (!s.ducked && s.voiced >= 3))) {
       s.recording = true
       send(s, 'speech')
     }
-    s.silence = speech ? 0 : (s.silence || 0) + 1
     if (s.recording && s.silence >= (s.mode === 'calm' ? 35 : s.mode === 'immersion' ? 16 : 24)) {
       s.recording = false
       send(s, 'pause')
     }
   }
-  s.loud = speech && (s.sources.size || s.turn) ? s.loud + 1 : 0
   const now = s.ctx.currentTime
-  if (s.loud >= 3) {
+  if (bargeIn) {
     if (!s.replay) {
       send(s, 'interrupt')
       s.quietUntil = now + .2
@@ -467,11 +498,12 @@ async function connectMic(s) {
 }
 
 function setMuted(s, muted) {
+  clearOverlap(s)
   s.silent = s.muted = muted
   s.noiseWindow = []
   s.recording = false
   s.voiced = s.silence = 0
-  s.input = s.loud = 0
+  s.input = 0
   s.track.enabled = !muted
   send(s, muted ? 'end' : 'start')
   s.mic.port.postMessage(muted ? 'cancel' : 'start')
@@ -569,8 +601,14 @@ function play(s, buf, id) {
   src.playbackRate.value = speed
   src.connect(s.meter)
   const start = Math.max(s.next, s.ctx.currentTime + (s.sources.size ? .005 : (s.gpu && !s.replay ? .22 : .06)))
+  if (s.pendingCue && !s.replay) {
+    // Let the face anticipate the first spoken sound by up to two 40 ms frames.
+    s.cue = { ...s.pendingCue, at:performance.now() + Math.max(0, (start - s.ctx.currentTime) * 1000 - 80) }
+    s.pendingCue = null
+  }
   src.onended = () => {
     if (active === s && s.sources.delete(src) && !s.sources.size) {
+      if (!s.turn) clearOverlap(s)
       s.replay = false
       controls(s)
     }
@@ -597,7 +635,9 @@ function receive(s, msg) {
   switch (msg.type) {
     case 'cue':
       if (!s.skipTurn && now >= s.quietUntil) {
-        s.cue = {expression:msg.expression, gesture:msg.gesture, at:performance.now()}
+        const cue = {expression:msg.expression, gesture:msg.gesture}
+        if (msg.withAudio && s.provider === 'openai') s.pendingCue = cue
+        else s.cue = {...cue, at:performance.now()}
       }
       break
     case 'thinking':
@@ -682,14 +722,18 @@ function receive(s, msg) {
       const start = s.anchors.get(msg.id)
       if (start == null || msg.fps !== 25 || !s.sources.size) break
       s.anchors.delete(msg.id)
+      s.timedFrames += msg.frames.length
       msg.frames.forEach((packed, i) => {
         const at = start + i / (msg.fps * speed)
         if (at >= now - maxFrameLag) s.video.push({ at, data:Uint8Array.from(atob(packed), c => c.charCodeAt(0)) })
+        else s.lateFrames++
       })
       s.video.sort((a,b) => a.at - b.at)
       break
     }
     case 'end':
+      if (!s.sources.size) clearOverlap(s)
+      s.pendingCue = null
       s.skipTurn = s.turn = false
       controls(s)
       break
@@ -708,7 +752,8 @@ async function start(saved) {
     provider:saved?.provider || choice().value, room, noiseWindow:[],
     attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started,
     gpu:!!room, muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
-    next:0, input:0, output:0, noise:.003, loud:0, quietUntil:0, silent:saved?.silent ?? $('startMuted').checked
+    timedFrames:0, lateFrames:0, level:0,
+    next:0, input:0, output:0, noise:.003, overlap:[], quietUntil:0, silent:saved?.silent ?? $('startMuted').checked
   }
   $('setup').hidden = $('privacy').hidden = true
   $('practice').hidden = false
@@ -725,7 +770,9 @@ async function start(saved) {
       else return lock.release()
     }).catch(() => {})
     s.meter = s.ctx.createAnalyser()
-    s.meter.connect(s.ctx.destination)
+    s.playback = s.ctx.createGain()
+    s.meter.connect(s.playback)
+    s.playback.connect(s.ctx.destination)
     s.pcm = new Float32Array(s.meter.fftSize)
     s.bins = new Uint8Array(s.meter.frequencyBinCount)
     if (s.gpu) {

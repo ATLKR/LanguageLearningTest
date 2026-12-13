@@ -28,15 +28,22 @@ async function pose(input, reduced = false, until = 800) {
   globalThis.matchMedia = () => ({ matches:reduced })
   const scene = await createCamille({clientHeight:480})
   for (now=40; now<=until; now+=40) scene.update({volume:0, vowel:.4, listening:true, ...input})
-  return [face.getX(159), face.getY(65), face.getZ(1), face.getY(1), face.getY(61),
-    face.getY(159)-face.getY(145), face.getY(13)-face.getY(14)]
+  // A nod lowers the nose relative to the cheeks, even when the torso rises.
+  const nod = face.getY(1)-(face.getY(234)+face.getY(454))/2
+  return [face.getX(159), face.getY(65), face.getZ(1), nod, face.getY(61),
+    face.getY(159)-face.getY(145), face.getY(13)-face.getY(14), face.getX(520), face.getX(543)]
 }
 const rest = await pose({})
 assert.ok((await pose({thinking:true}))[0] > rest[0])
-assert.ok((await pose({userVoice:.4}))[1] > rest[1])
+const hearing = await pose({userVoice:.4})
+assert.ok(hearing[1] > rest[1])
+assert.ok(hearing[7] > rest[7]) // shoulder follows the turn
+assert.equal(hearing[8], rest[8]) // studio wall stays put
+assert.ok((await pose({userVoice:.4, mode:'calm'}))[7] < hearing[7])
 assert.ok((await pose({resumed:true}))[2] > rest[2])
 assert.ok((await pose({userVoice:.4}, false, 1800))[3] < (await pose({}, false, 1800))[3])
 assert.deepEqual(await pose({thinking:true}, true), await pose({}, true))
+assert.deepEqual(await pose({userVoice:.4}, true), await pose({}, true))
 const cue = expression => ({ cue:{ expression, gesture:'none', at:0 } })
 const surprise = await pose(cue('surprised'), false, 400)
 const before = await pose({}, false, 400)

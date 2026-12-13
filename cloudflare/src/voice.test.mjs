@@ -215,6 +215,7 @@ test("hands-free Gemini interrupts playback, ignores a canceled tail and keeps l
   voice.audio(pcm);
   incoming({ serverContent: { modelTurn: part } });
   incoming({ voiceActivity: { type: "ACTIVITY_START" } });
+  assert.equal(events.at(-1).type, "audio");
   incoming({ serverContent: { interrupted: true, inputTranscription: { text: "Bonjour" } } });
   incoming({ serverContent: { modelTurn: part, turnComplete: true } });
   voice.audio(pcm);

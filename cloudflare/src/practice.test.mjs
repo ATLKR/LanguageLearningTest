@@ -14,6 +14,12 @@ let permissions = 0, ws, ctx, port, frame, pose, mode, cue;
 const played = [];
 class AudioContext {
   currentTime = 0;
+  level = 1;
+  createGain() {
+    return { gain:{cancelScheduledValues:noop, setTargetAtTime:(value,at) => {
+      if (at <= this.currentTime) this.level = value;
+    }}, connect:noop };
+  }
   audioWorklet = { addModule:noop };
   constructor() { ctx = this; }
   resume() {}
@@ -398,3 +404,85 @@ browser.fetch = async () => ({ok:false, status:401});
 await ui.refreshStatus.onclick();
 assert.equal(ui.connectionEvents.textContent, "");
 assert.match(ui.connectionState.textContent, /로그인/);
+
+// Short acknowledgments soften the tutor without clearing the reply or opening another Astra turn.
+browser.AudioContext = AudioContext;
+ui.startMuted.checked = false;
+for (provider.value of ["gemini", "openai"]) {
+  ui.gpu.checked = ui.balance.checked = true;
+  ui.setup.onchange();
+  await ui.begin.onclick();
+  ws.emit("ready",{gpu:true, rate:provider.value === "openai" ? 16000 : 24000});
+  await tick();
+  const packets = (n,v) => { for (let i=0; i<n; i++) mic(v); };
+  packets(20, 3800);
+  packets(26, 0);
+  ws.sent.length = 0;
+  if (provider.value === "openai") {
+    ws.emit("cue", {expression:"smile", gesture:"two", withAudio:true});
+    frame();
+    assert.ok(!cue);
+  }
+  const before = performance.now();
+  ws.emit("audio", {...audio,id:1});
+  const reply = played.at(-1);
+  if (provider.value === "openai") {
+    frame();
+    assert.ok(cue.at >= before + (reply.at - ctx.currentTime) * 1000 - 81);
+    assert.ok(cue.at < performance.now() + (reply.at - ctx.currentTime) * 1000);
+  }
+  ctx.currentTime = reply.at + .14;
+  ws.emit("frames",{id:1, fps:25, frames:[btoa("a"), btoa("b")]});
+  browser.fetch = async () => ({ok:true, json:async () => ({busy:true, phase:"ready", recent:[]})});
+  ui.diagnostics.open = true;
+  await ui.diagnostics.ontoggle();
+  assert.match(ui.connectionState.textContent, /120ms.*1\/2/);
+  packets(4,2300);
+  assert.ok(ctx.level > 0 && ctx.level < 1);
+  packets(3,0);
+  assert.equal(ctx.level,1);
+  assert.ok(!reply.stopped);
+  assert.deepEqual(ws.sent, Array(7).fill("pcm"));
+  packets(3,2600);
+  mic(0);
+  packets(2,2600);
+  assert.ok(reply.stopped);
+  assert.equal(ctx.level,1);
+  assert.equal(ws.sent.at(-1),"interrupt");
+  assert.equal(ws.sent.filter(e => e === "speech").length,provider.value === "openai" ? 1 : 0);
+  packets(26,0);
+  ctx.currentTime += .4;
+  ws.emit("audio", {...audio,id:2});
+  packets(3,6300);
+  assert.ok(played.at(-1).stopped);
+  assert.equal(ws.sent.at(-1),"interrupt");
+  packets(26,0);
+  ctx.currentTime += .4;
+  ws.emit("audio",{...audio,id:3});
+  packets(3,2200);
+  assert.ok(ctx.level < 1);
+  ui.cut.onclick();
+  assert.ok(played.at(-1).stopped);
+  assert.equal(ctx.level,1);
+  assert.equal(ws.sent.at(-1),"interrupt");
+  // A learner's syllables can be separated by 80 ms gaps. Keep the onset in the 8-packet pre-roll.
+  ws.emit("end");
+  packets(20,3800);
+  packets(26,0);
+  ctx.currentTime += .4;
+  ws.sent.length = 0;
+  ws.emit("audio",{data:btoa("\0".repeat(4 * 16000 * 2)),id:4});
+  packets(4,2600);
+  packets(2,0);
+  assert.ok(!played.at(-1).stopped);
+  packets(5,2600);
+  packets(2,0);
+  packets(5,2600);
+  packets(26,0);
+  assert.ok(played.at(-1).stopped);
+  assert.equal(ws.sent.filter(e => e === "pcm").length,44);
+  assert.deepEqual(ws.sent.filter(e => e !== "pcm"),
+    provider.value === "openai" ? ["speech","interrupt","pause"] : ["interrupt"]);
+  assert.equal(ws.sent.indexOf(provider.value === "openai" ? "speech" : "interrupt"),8);
+  ui.finish.onclick();
+}

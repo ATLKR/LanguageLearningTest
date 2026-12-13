@@ -13,7 +13,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   let socket, deadline, clock, drain, waiting, quietTimer;
   let ready = false, talking = false, closed = false;
   let voiced = false, quietBytes = 0, pendingCue;
-  let speechStarted = false, interrupted = false;
+  let interrupted = false;
   let handle, goAway = false, queued, lastRenewal = -Infinity;
   let camera = false, lastFrame = -Infinity, mode = "conversation";
   const frames = [], history = [], samples = [];
@@ -203,7 +203,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     }
     clearTimeout(waiting);
     if (pendingCue) {
-      emit(pendingCue);
+      emit({ ...pendingCue, withAudio: true });
       pendingCue = undefined;
     }
     emit({ type: "audio", data });
@@ -251,19 +251,18 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       if (goAway && handle) return renew();
       handleTools(event, send, emit, setMode);
       const content = event.serverContent;
-      if (continuous && (event.voiceActivity?.type === "ACTIVITY_START" || content?.interrupted)) {
-        if (!speechStarted) emit({ type: "interrupt" });
-        speechStarted = true;
-        if (content?.interrupted) interrupted = true;
-      }
       if (!content) return;
+      // A VAD onset alone does not confirm the provider canceled the tutor's turn.
+      if (continuous && content.interrupted && !interrupted) {
+        interrupted = true;
+        emit({ type: "interrupt" });
+      }
       caption("user", content.inputTranscription?.text);
       // Gemini closes an interrupted turn with turnComplete. Discard the canceled tail.
       if (interrupted) {
-        if (content.turnComplete) interrupted = speechStarted = false;
+        if (content.turnComplete) interrupted = false;
         return;
       }
-      if (content.modelTurn || content.turnComplete) speechStarted = false;
       caption("tutor", content.outputTranscription?.text);
       for (const part of content.modelTurn?.parts || []) {
         if (part.inlineData) output(part.inlineData.data);
@@ -362,7 +361,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       const bytes = String.fromCharCode(...new Uint8Array(buffer));
       if (!gpt) return send({ realtimeInput: { audio: { data: btoa(bytes), mimeType: "audio/pcm;rate=16000" } } });
       samples.push(bytes);
-      // 8 packets cover the 120 ms onset detector. Keep at most two minutes of PCM in memory.
+      // 8 packets retain the onset through the phone's overlap decision.
       if (!recording && samples.length > 8) samples.shift();
       if (!recording) return;
       recorded += bytes.length;

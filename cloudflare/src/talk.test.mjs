@@ -89,7 +89,7 @@ test("GPT speaks only after a completed Astra turn and discards late microphone 
   assert.match(upstream.sent.at(-1).content, /<say>Bonjour !<\/say>/);
   assert.ok(!client.sent.some(e => e.type === "cue"));
   upstream.push({ type: "session.output_audio.delta", delta: "AP8=" });
-  assert.deepEqual(client.sent.at(-2), { type: "cue", expression: "smile", gesture: "wave" });
+  assert.deepEqual(client.sent.at(-2), { type: "cue", expression: "smile", gesture: "wave", withAudio: true });
   assert.equal(client.sent.at(-1).type, "audio");
   upstream.push({ type: "session.output_audio.delta", delta: btoa("\0".repeat(38400)) });
   assert.equal(client.sent.at(-1).type, "end");

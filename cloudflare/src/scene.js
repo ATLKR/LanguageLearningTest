@@ -6,7 +6,7 @@ import { createHand } from './hand.js'
 // to the original face mesh so the Colab lip coordinates stay unchanged.
 const width = 1122, height = 1402, distance = 2250
 const { sin, exp, PI } = Math
-const { damp } = THREE.MathUtils
+const { damp, smoothstep } = THREE.MathUtils
 const vertexShader = `
   attribute vec2 articulation;
   attribute float depth;
@@ -53,6 +53,7 @@ export async function createCamille(canvas) {
   const renderer = new THREE.WebGLRenderer({canvas, antialias:true})
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
   const camera = new THREE.PerspectiveCamera(30, 1, 100, 7000)
+  camera.position.set(-35,78,distance)
   const scene = new THREE.Scene()
   const uniforms = {portrait:{value:portrait}, expression:{value:expression}, blink:{value:0}, jaw:{value:0}}
   const skin = new THREE.ShaderMaterial({uniforms, vertexShader, fragmentShader, side:THREE.DoubleSide})
@@ -115,6 +116,8 @@ export async function createCamille(canvas) {
   resize.observe(canvas)
   const angle = new THREE.Euler(), rotation = new THREE.Quaternion()
   const pivot = new THREE.Vector3(-24,84,-165), pt = new THREE.Vector3()
+  const rest = new THREE.Vector3(), target = rest.clone(), follow = rest.clone(), posture = rest.clone()
+  let shiftAt = 0
   let last = 0, nextBlink = 2.4, nodAt = -4, voiced = 0, lastVoice = -4
   let focus = 0, glance = 0, thinkingAt, nodSize = 0
   let smile = 0, surprise = 0, curious = 0
@@ -160,19 +163,38 @@ export async function createCamille(canvas) {
       uniforms.jaw.value = jaw
       emphasis = damp(emphasis,speaking ? volume : 0,5,dt)
       const nod = expression==='nod' ? age : Math.max(0,t-nodAt)
-      const pitch = (expression==='nod' ? .14 : nodSize)*sin(8*nod)*exp(-3.5*nod)
+      const pitch = (expression==='nod' ? .124 : nodSize)*sin(8*nod)*exp(-3.5*nod)
       const breath = move*(sin(1.39*t)+.32*sin(2.27*t))
-      angle.set(move*(.012*sin(t*.83)+pitch+.012*emphasis+.015*glance)-.055*surprise,
-        move*((1-.7*focus)*(.024*sin(t*.58)+.009*sin(1.21*t))-.014*emphasis+.033*glance),
-        move*(.016*sin(.67*t)-.023*attention+.012*focus)+.069*curious-.043*surprise)
+      // Each phrase can shift weight. Hold a pose through short gaps, then settle.
+      if (t >= shiftAt && (hearing || (speaking && volume>.2))) {
+        const energy = speaking ? 1 : .58
+        target.set(energy*57*sin(2.35*t+.4),energy*45*sin(3.02*t+1),.073*sin(1.73*t+.25))
+        shiftAt = t+(speaking ? 1.06 : 1.55)+.35*sin(t*.91)
+      }
+      const settle = 1-exp(-(speaking ? 7 : 5)*dt)
+      follow.lerp(t-shiftAt>1 ? rest : target,settle)
+      posture.lerp(follow,settle)
+      const shift = move*posture.x
+      const rise = move*(posture.y-44*pitch+18*emphasis)
+      angle.set(move*(.012*sin(t*.83)+pitch+.012*emphasis+.015*glance)-.018*surprise,
+        move*((1-.7*focus)*(.024*sin(t*.58)+.009*sin(1.21*t))-.014*emphasis+.025*glance),
+        move*(.016*sin(.67*t)-.012*attention+posture.z*(1-surprise))+.061*curious-.093*surprise)
       rotation.setFromEuler(angle)
-      const lean = move*(attention*12+focus*16)+curious*34-surprise*25
+      const lean = move*(attention*18+focus*24-posture.y*1.45)+curious*34+surprise*40
       const gaze = move*glance*.06*(1-uniforms.blink.value)
-      const lift = move*(3.5*focus+1.5*emphasis)+surprise*17
+      const lift = move*(3.5*focus+4*emphasis+6*Math.max(0,volume-emphasis))+surprise*17
       function pose(buffer,i,x,y,z,h) {
         pt.set(x,y,z).sub(pivot).applyQuaternion(rotation).add(pivot)
-        const shoulders = z > -200 ? Math.max(0,-y/180) : 0
-        buffer.setXYZ(i,x+h*(pt.x-x),y+h*(pt.y-y)+breath*h*1.7+(breath+move*emphasis)*shoulders,z+h*(pt.z-z+lean))
+        // Compensate for the studio camera offset at each depth. Blend neck roll
+        // into the shoulders and pin the backdrop, including during a lean.
+        const scale = 1-z/distance
+        const {x:cx,y:cy} = camera.position
+        const rim = 1-smoothstep(Math.max(Math.abs(x/scale-cx),Math.abs(y/scale-cy)),620,780)
+        const shoulders = smoothstep(-y/scale,125,575)
+        const torso = rim*scale*(1-.86*shoulders)
+        buffer.setXYZ(i,x+cx*(1-scale)+h*(pt.x-x)+torso*(shift-angle.z*(y/scale-pivot.y)*(1-h)),
+          y+cy*(1-scale)+h*(pt.y-y)+torso*(rise+angle.z*(x/scale-pivot.x)*(1-h)+breath*(2+6*shoulders)),
+          z+h*(pt.z-z)+torso*lean)
       }
       for (let i=0;i<points.length;i++) {
         const {x,y,z,h,dx,dy,dz,lip,offset:k,eye,lid,brow,corner,cx} = points[i]
@@ -193,7 +215,6 @@ export async function createCamille(canvas) {
         }
         inner.needsUpdate = true
       }
-      camera.position.set(-35+move*3*sin(.43*t),78,distance)
       hand.update({cue,now,move,mode})
       renderer.render(scene,camera)
     },
