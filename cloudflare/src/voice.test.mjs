@@ -288,6 +288,31 @@ test("an extended utterance retains its ending and unmuting preserves the delaye
   voice.start();
   t.mock.timers.tick(12000);
   assert.ok(events.some(e => e.role === "tutor" && e.text === "Très bien !"));
+  assert.ok(events.some(e => e.type === "status" && e.failedTurn === true));
+  voice.close();
+});
+
+test("Astra failures disable the current readout without closing the live session or retrying", async t => {
+  const { connect, sent, events, incoming, emit, socket } = service(t);
+  const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
+  incoming({ type: "session.started" });
+  voice.start();
+  connect.mock.mockImplementationOnce(async () => Response.json({ error: { message: "private" } }, { status: 400 }));
+  const speak = () => {
+    voice.speech();
+    voice.audio(new ArrayBuffer(6400));
+    return voice.pause();
+  };
+  await speak();
+  assert.deepEqual(events.slice(2), [
+    { type: "status", failedTurn: true, message: "Astra가 이번 발화를 처리하지 못했어요." },
+    { type: "end" }, { type: "thinking", active: false },
+  ]);
+  assert.equal(connect.mock.callCount(), 2);
+  assert.equal(socket.readyState, 1);
+  assert.ok(!sent.some(m => m.content?.includes("<say>")));
+  await speak();
+  assert.match(sent.at(-1).content, /<say>Très bien !<\/say>/);
   voice.close();
 });
 
@@ -305,7 +330,7 @@ test("barge-in cancels pending Astra input before a stale readout reaches GPT-Li
   await tick();
   assert.equal(request[1].signal.aborted, true);
   assert.ok(!sent.some(m => m.content?.includes("<say>")));
-  assert.ok(!events.some(e => ["audio", "error", "mode"].includes(e.type)));
+  assert.ok(!events.some(e => ["audio", "error", "mode", "status"].includes(e.type)));
   voice.close();
 });
 

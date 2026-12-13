@@ -155,6 +155,10 @@ ui.setup.onchange();
 await ui.begin.onclick();
 assert.equal(permissions, 3);
 ws.emit("ready", {rate:16000});
+const turnFailure = {failedTurn:true, message:"Astra 응답을 받지 못했어요."};
+ws.emit("status",turnFailure);
+assert.equal(ui.avatarStatus.textContent,turnFailure.message);
+assert.equal(ui.practice.hidden,false);
 mic(1200);
 assert.deepEqual(ws.sent, ["start","pcm"]);
 ws.emit("audio", {...audio,id:6});
@@ -571,7 +575,7 @@ for (provider.value of ["gemini","openai"]) {
   ws.emit("end");
   assert.equal(ui.qualityResult.textContent,"");
   answer.onended();
-  assert.match(ui.qualityResult.textContent,/보낸 도형 .*(원|정사각형).*Bonjour.*wave.*0\.60초.*예약 1740ms.*고유 프레임 1.*수신 2.*지연 1/s);
+  assert.match(ui.qualityResult.textContent,/보낸 도형 .*(원|정사각형).*Bonjour.*wave.*재생 완료 분량 0\.60초.*마지막 음성 감지 → 첫 재생 예약 1740ms.*스피커 출력 지연 제외.*고유 프레임 1.*수신 2.*지연 1/s);
   assert.doesNotMatch(ui.qualityResult.textContent,/Salut|Pardon|two|three/);
   assert.equal(ws.sent.at(-1),"stop");
   visible(false);
@@ -592,6 +596,26 @@ for (const shutdown of [() => visible(false), () => limit(), () => ws.onclose()]
   assert.equal(storage.size,0);
 }
 ui.gpu.checked = false;
+// A paid one-shot check cannot wait for another learner turn after a failed response.
+select();
+await ui.check.onclick();
+const failedCheck = ws;
+ws.emit("ready",{gpu:false, rate:16000});
+for (let i=0; i<40; i++) packet();
+ws.emit("status",{message:"음성 연결 중"});
+assert.equal(ws.sent.at(-1),"end");
+ws.emit("status",turnFailure);
+assert.equal(ws.sent.at(-1),"stop");
+assert.equal(ui.practice.hidden,true);
+assert.equal(ui.diagnostics.open,true);
+ws.emit("end");
+ws.onclose();
+limit();
+packet();
+assert.equal(ws,failedCheck);
+assert.equal(ws.sent.filter(t => t==="stop").length,1);
+assert.match(ui.qualityResult.textContent,/^점검 실패 · Astra 응답을 받지 못했어요\./);
+assert.doesNotMatch(ui.qualityResult.textContent,/재생 예약|제한 시간|마쳤어요/);
 wav.fill(0,44);
 select();
 await ui.check.onclick();

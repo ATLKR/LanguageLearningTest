@@ -1,6 +1,6 @@
 import { upgrade } from "./socket.js";
 import { teacher, modes } from "./teacher.js";
-import { understand } from "./astra.js";
+import { AstraError, understand } from "./astra.js";
 import { tools, handleTools } from "./gemini.js";
 
 const GEMINI = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -75,7 +75,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       if (new TextEncoder().encode(content).length > 500) {
         if (result.cue) emit(result.cue);
         caption("tutor", result.speech);
-        emit({ type: "status", message: "긴 답변은 자막으로 확인하세요." });
+        emit({ type: "status", failedTurn: true, message: "긴 답변은 자막으로 확인하세요." });
         return emit({ type: "end" });
       }
       pendingCue = result.cue;
@@ -85,12 +85,13 @@ export async function openVoice(env, provider, emit, continuous = false, attache
         if (!reading || closed) return;
         interrupt();
         caption("tutor", result.speech);
-        emit({ type: "status", message: "음성 재생이 지연돼 답변을 자막으로 표시했어요." });
+        emit({ type: "status", failedTurn: true, message: "음성 재생이 지연돼 답변을 자막으로 표시했어요." });
       }, 12000);
     } catch (error) {
       if (closed || request !== current) return;
-      const message = current.signal.aborted ? "Astra 응답 시간이 초과됐어요." : error.message;
-      emit({ type: "status", message });
+      const message = current.signal.aborted ? "Astra 응답 시간이 초과됐어요." :
+        error instanceof AstraError ? error.message : "Astra 응답을 받지 못했어요.";
+      emit({ type: "status", failedTurn: true, message });
       emit({ type: "end" });
     } finally {
       clearTimeout(deadline);

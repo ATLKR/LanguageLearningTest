@@ -52,18 +52,46 @@ test('gestures stay in the portrait crop through the rise, wrist turns and desce
   hand.dispose()
 })
 
-test('no open edges at the finger tips and the four curled fingers stack below a raised thumb', () => {
+test('the palm and all five digits form one closed, consistently wound skin', () => {
+  const scene = new THREE.Scene(), hand = createHand(scene)
+  hand.update({cue:{gesture:'thumbs_up',at:0},now:1000,move:0})
+  const {index,attributes:{position}} = scene.children[0].geometry
+  const neighbors = Array.from({length:position.count}, () => new Set())
+  for (let i=0; i<index.count; i++) {
+    const a = index.getX(i), b = index.getX(i%3===2 ? i-2 : i+1)
+    assert.ok(a!==b && !neighbors[a].has(b))
+    neighbors[a].add(b)
+  }
+  const visited = new Set([0])
+  for (const a of visited) for (const b of neighbors[a]) {
+    assert.ok(neighbors[b].has(a),'edge does not have an opposing face')
+    visited.add(b)
+  }
+  assert.equal(visited.size,position.count)
+  assert.equal(position.count-index.count/2+index.count/3,2)
+  const a = new THREE.Vector3(), b = a.clone(), c = a.clone()
+  for (const gesture of ['one','two','three','wave','thumbs_up','open_palm']) {
+    hand.update({cue:{gesture,at:0},now:1000,move:1})
+    let volume = 0
+    for (let i=0; i<index.count; i+=3) {
+      a.fromBufferAttribute(position,index.getX(i))
+      b.fromBufferAttribute(position,index.getX(i+1)).sub(a)
+      c.fromBufferAttribute(position,index.getX(i+2)).sub(a)
+      b.cross(c)
+      assert.ok(b.lengthSq()>0,'collapsed face in '+gesture)
+      volume += a.dot(b)/6
+    }
+    assert.ok(Number.isFinite(volume) && volume>0,gesture)
+  }
+  hand.dispose()
+})
+
+test('the four curled fingers stack below a raised thumb', () => {
   const scene = new THREE.Scene(), hand = createHand(scene)
   hand.update({cue:{gesture:'thumbs_up',at:0},now:1000,move:0})
   scene.updateMatrixWorld()
   const mesh = scene.children[0]
-  const {index,attributes:{pad,position}} = mesh.geometry
-  const borders = new Set()
-  for (let i=0; i<index.count; i++) {
-    const a = index.getX(i), b = index.getX(i%3===2 ? i-2 : i+1)
-    if (!borders.delete(b*position.count+a)) borders.add(a*position.count+b)
-  }
-  assert.equal(borders.size,0)
+  const {pad,position} = mesh.geometry.attributes
   // The index through little finger tips form a vertical stack. The thumb
   // projects well above it, distinct from raising an index finger.
   const heights = []

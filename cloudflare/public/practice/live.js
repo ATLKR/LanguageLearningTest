@@ -193,7 +193,8 @@ function stop(message, replaced = false) {
     if (q.lastVoice != null) {
       lines.push((s.provider === 'openai' ? 'Astra + GPT-Live' : 'Gemini 4 Live') + ' · 보낸 도형 ' + q.shape,
         '답변 자막 · ' + ($('tutor').textContent || '없음'), '동작 신호 · ' + ([...q.gestures].join(', ') || '없음'),
-        '재생 완료 ' + q.played.toFixed(2) + '초' + (q.delay == null ? '' : ' · 음성 감지 끝 → 첫 재생 예약 ' + q.delay + 'ms'))
+        '재생 완료 분량 ' + q.played.toFixed(2) + '초' +
+        (q.delay == null ? '' : ' · 마지막 음성 감지 → 첫 재생 예약 ' + q.delay + 'ms (스피커 출력 지연 제외)'))
       if (q.gpu) lines.push('GPU 입 모양 · 3D에 그린 고유 프레임 ' + q.rendered + ' · 시각 확인된 수신 ' +
         s.timedFrames + ' · 120ms 초과 지연 ' + s.lateFrames + (s.gpu ? '' : ' · 기본 모드 전환'))
     }
@@ -714,6 +715,7 @@ function receive(s, msg) {
       showSources(msg.links, msg.suggestions)
       break
     case 'status':
+      if (s.check && msg.failedTurn === true) return stop('점검 실패 · ' + (msg.message || '음성 답변을 받지 못했어요.'))
       if (s.gpu || s.rate) {
         $('avatarStatus').hidden = false
         $('avatarStatus').textContent = msg.message

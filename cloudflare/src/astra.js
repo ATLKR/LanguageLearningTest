@@ -26,6 +26,8 @@ function linksFor(output) {
   return links;
 }
 
+export class AstraError extends Error {}
+
 export async function understand({ key, instructions, history, audio, frames, mode, signal }) {
   // Reuse the stable prompt and recent transcript boundaries. Each raw media clip is used once.
   const breakpoint = { mode: "explicit" };
@@ -50,43 +52,73 @@ export async function understand({ key, instructions, history, audio, frames, mo
       ] },
     ],
   };
+  const started = Date.now();
   let res, body;
+  function record(stage, error) {
+    const code = [error?.code, error?.type].find(value => [
+      "insufficient_quota", "credit_balance_exhausted", "rate_limit_exceeded", "invalid_request_error",
+      "invalid_api_key", "model_not_found", "unsupported_parameter", "unsupported_value", "server_error",
+    ].includes(value));
+    const param = ["input", "model", "tools", "tool_choice", "parallel_tool_calls", "reasoning",
+      "include", "prompt_cache_options", "prompt_cache_breakpoint"].includes(error?.param) && error.param;
+    console.log({ event: "astra.http", stage, status: res?.status || 0, durationMs: Date.now() - started,
+      ...(code && { code }), ...(param && { param }) });
+  }
   try {
     res = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST", redirect: "error", signal, body: JSON.stringify(request),
+      // This Worker's compatibility date rejects redirect: "error" before sending.
+      method: "POST", redirect: "manual", signal, body: JSON.stringify(request),
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
     });
-    body = await res.json();
+    if (res.status < 300 || res.status >= 400) {
+      if (!/^application\/json(?:\s*;\s*charset="?utf-8"?)?$/i.test(res.headers.get("content-type") || "")) throw Error();
+      body = await res.json();
+    }
   } catch {
-    if (signal?.aborted) throw new DOMException("Canceled", "AbortError");
-    throw Error("Astra 응답을 받지 못했어요.");
+    if (!signal?.aborted) {
+      record(res ? "decode" : "fetch");
+      throw new AstraError("Astra 응답을 받지 못했어요.");
+    }
   }
-  if (signal?.aborted) throw new DOMException("Canceled", "AbortError");
-  if (["insufficient_quota", "credit_balance_exhausted"].includes(body?.error?.code)) {
-    throw Error("OpenAI API 잔액 또는 할당량을 확인하세요.");
+  if (signal?.aborted) {
+    record("aborted");
+    throw new DOMException("Canceled", "AbortError");
   }
-  if (!res.ok || body?.error || body?.status !== "completed" || !Array.isArray(body.output)) {
-    throw Error("Astra가 이번 발화를 처리하지 못했어요.");
+  if (res.status !== 200 || body?.error != null || body?.status !== "completed" || !Array.isArray(body.output)) {
+    record(res.status !== 200 ? "http" : "response", body?.error);
+    if (["insufficient_quota", "credit_balance_exhausted"].includes(body?.error?.code)) {
+      throw new AstraError("OpenAI API 잔액 또는 할당량을 확인하세요.");
+    }
+    throw new AstraError("Astra가 이번 발화를 처리하지 못했어요.");
   }
   try {
     const calls = body.output.filter(x => x.type === "function_call");
     // A hosted web search alone can satisfy tool_choice=required.
     if (!calls.length && body.output.some(x => x.type === "web_search_call" && x.status === "completed")) {
       const text = body.output.filter(x => x.type === "message" && x.role === "assistant")
-        .flatMap(x => x.content).filter(p => p.type === "output_text").map(p => p.text).join("").trim();
+        .flatMap(x => x.content).filter(p => p.type === "output_text").map(p => {
+          if (typeof p.text !== "string") throw Error();
+          return p.text;
+        }).join("").trim();
       if (text && text.length <= 800 && !/[<>]/.test(text)) {
-        return { mode, transcript: "", speech: text, links: linksFor(body.output) };
+        const links = linksFor(body.output);
+        record("completed");
+        return { mode, transcript: "", speech: text, links };
       }
     }
-    if (calls.length !== 1 || calls[0].name !== "teach" || !calls[0].call_id ||
-        (calls[0].status && calls[0].status !== "completed")) throw Error();
+    if (calls.length !== 1 || calls[0].name !== "teach" || typeof calls[0].call_id !== "string" ||
+        !calls[0].call_id.trim() || typeof calls[0].arguments !== "string" ||
+        (calls[0].status !== undefined && calls[0].status !== "completed")) throw Error();
     const args = JSON.parse(calls[0].arguments);
     const { mode: selected, transcript, speech } = args;
     const cue = avatarCue(args);
     if (!cue || !modes.includes(selected) || typeof transcript !== "string" || transcript.length > 6000 ||
         typeof speech !== "string" || !speech.trim() || speech.length > 800 || /[<>]/.test(speech)) throw Error();
-    return { mode: selected, transcript, speech, cue, links: linksFor(body.output) };
+    const links = linksFor(body.output);
+    record("completed");
+    return { mode: selected, transcript, speech, cue, links };
   } catch {
-    throw Error("Astra가 올바른 수업 응답을 보내지 않았어요.");
+    record("output");
+    throw new AstraError("Astra가 올바른 수업 응답을 보내지 않았어요.");
   }
 }

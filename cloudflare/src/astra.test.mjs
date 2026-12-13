@@ -24,6 +24,7 @@ test("Astra receives one original audio clip and ordered opt-in images, then del
   assert.equal(request.mock.callCount(), 1);
   const [url, init] = request.mock.calls[0].arguments;
   assert.equal(url, "https://api.openai.com/v1/responses");
+  assert.equal(init.redirect, "manual");
   const body = JSON.parse(init.body);
   assert.equal(body.model, "gpt-6.3-astra");
   assert.equal(body.store, false);
@@ -69,6 +70,32 @@ test("malformed or ambiguous results fail closed and the app never echoes provid
   await assert.rejects(understand(turn), e => /잔액|할당량/.test(e.message) && !e.message.includes("private"));
   fetch.mock.mockImplementation(async () => { throw Error("private"); });
   await assert.rejects(understand(turn), e => /Astra/.test(e.message) && !e.message.includes("private"));
+});
+
+test("a failed Astra request never follows redirects, retries or logs payloads", async t => {
+  const log = t.mock.method(console, "log", () => {});
+  const request = t.mock.method(globalThis, "fetch");
+  const valid = { status: "completed", output: [call] };
+  const error = { code: "private", type: "invalid_request_error", param: "input", message: "private" };
+  for (const [reply, stage, status, fields = {}] of [
+    [() => { throw Error("private"); }, "fetch", 0],
+    [() => Response.json(valid, { status: 307, headers: { Location: "https://example.test/private" } }), "http", 307],
+    [() => Response.json({ error }, { status: 400 }), "http", 400, { code: "invalid_request_error", param: "input" }],
+    [() => new Response(JSON.stringify(valid)), "decode", 200],
+    [() => new Response("{", { headers: { "content-type": "application/json" } }), "decode", 200],
+    [() => Response.json({ ...valid, error: { param: "private", code: "private" } }), "response", 200],
+    [() => Response.json({ ...valid, output: [{ ...call, call_id: 1 }] }), "output", 200],
+  ]) {
+    request.mock.mockImplementation(async () => reply());
+    await assert.rejects(understand(turn), e => /Astra/.test(e.message) && !e.message.includes("private"));
+    assert.equal(request.mock.callCount(), 1);
+    assert.equal(log.mock.callCount(), 1);
+    const [{ durationMs, ...record }] = log.mock.calls[0].arguments;
+    assert.ok(Number.isFinite(durationMs) && durationMs >= 0);
+    assert.deepEqual(record, { event: "astra.http", stage, status, ...fields });
+    log.mock.resetCalls();
+    request.mock.resetCalls();
+  }
 });
 
 test("a late result after interruption never becomes a spoken turn", async t => {
