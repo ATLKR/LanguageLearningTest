@@ -14,6 +14,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   let ready = false, talking = false, closed = false;
   let voiced = false, quietBytes = 0, pendingCue;
   let interrupted = false;
+  let gemini, prefix = "";
   let handle, goAway = false, queued, lastRenewal = -Infinity;
   let camera = false, lastFrame = -Infinity, mode = "conversation";
   const frames = [], history = [], samples = [];
@@ -27,7 +28,11 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   }
 
   function interrupt() {
-    if (!gpt) return;
+    if (!gpt) {
+      if (gemini) gemini.discardedChars += prefix.length;
+      prefix = "";
+      return;
+    }
     pendingCue = undefined;
     if (request || (reading && !voiced)) {
       request?.abort();
@@ -105,6 +110,8 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   function close() {
     if (closed) return;
     closed = true;
+    prefix = "";
+    gemini = undefined;
     request?.abort();
     samples.length = frames.length = history.length = 0;
     clearTimeout(deadline);
@@ -155,6 +162,8 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     if (queued || Date.now() - lastRenewal < 30000) return fail("음성 연결을 갱신할 수 없어요.");
     lastRenewal = Date.now();
     queued = [];
+    prefix = "";
+    gemini = undefined;
     clearInterval(clock);
     clearTimeout(quietTimer);
     finishSpeech();
@@ -177,6 +186,26 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     if (typeof text === "string" && text) emit({ type: "caption", role, text });
   }
 
+  // Only locally counted numbers belong here. No provider objects, IDs or text.
+  function geminiStats() {
+    return gemini ??= {
+      started: Date.now(), captionCount: 0, captionChars: 0, afterVoicedCount: 0,
+      beforeVoicedChars: 0, discardedChars: 0, thoughtParts: 0, offsetCount: 0,
+      nonpositiveEnds: 0, audioChunks: 0, zeroChunks: 0, voicedChunks: 0,
+    };
+  }
+
+  function finishGemini(canceled) {
+    if (!gemini) return;
+    const { started, generated, ...counts } = gemini;
+    // A quiet answer can stay below the voice threshold. Keep it if any sample was nonzero.
+    if (!canceled && attached() && counts.audioChunks > counts.zeroChunks) caption("tutor", prefix);
+    else counts.discardedChars += prefix.length;
+    prefix = "";
+    gemini = undefined;
+    console.log({ event: "gemini.turn", interrupted: canceled, ...counts });
+  }
+
   function finishSpeech() {
     if (!voiced || closed) return;
     reading = voiced = false;
@@ -186,14 +215,14 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   function output(data) {
     const pcm = atob(data);
     if (!pcm.length || pcm.length % 2) return fail("음성 응답 형식이 잘못됐습니다.");
+    let i = pcm.length - 2;
+    for (; i >= 0; i -= 2) {
+      const sample = (pcm.charCodeAt(i) | pcm.charCodeAt(i + 1) << 8) << 16 >> 16;
+      if (Math.abs(sample) > 140) break;
+    }
     if (gpt) {
       // ponytail: GPT-Live has no turn-end event. Quiet speech can split a turn.
       // Use a provider boundary when available, or tune with recorded speech.
-      let i = pcm.length - 2;
-      for (; i >= 0; i -= 2) {
-        const sample = (pcm.charCodeAt(i) | pcm.charCodeAt(i + 1) << 8) << 16 >> 16;
-        if (Math.abs(sample) > 140) break;
-      }
       if (i >= 0) {
         if (!voiced) {
           const now = Date.now();
@@ -205,6 +234,19 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       } else {
         if (!voiced) return;
         quietBytes += pcm.length;
+      }
+    } else {
+      const m = geminiStats();
+      m.firstAudioMs ??= Date.now() - m.started;
+      m.audioChunks++;
+      if (i >= 0) {
+        m.voicedChunks++;
+        m.firstVoicedMs ??= Date.now() - m.started;
+        if (prefix && attached()) caption("tutor", prefix);
+        prefix = "";
+      } else if (!/[^\0]/.test(pcm)) {
+        m.zeroChunks++;
+        if (m.zeroChunks === m.audioChunks) return; // Leading digital silence only.
       }
     }
     clearTimeout(waiting);
@@ -255,12 +297,23 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       if (update) handle = update.resumable === true && typeof update.newHandle === "string" && update.newHandle;
       if (event.goAway) goAway = true;
       if (goAway && handle) return renew();
+      if (!interrupted && Array.isArray(event.toolCall?.functionCalls) && event.toolCall.functionCalls.length) {
+        if (gemini?.generated) finishGemini(false);
+        const m = geminiStats();
+        m.firstToolMs ??= Date.now() - m.started;
+        m.beforeToolCount ??= m.captionCount;
+        m.beforeToolChars ??= m.captionChars;
+        m.beforeToolAudio ??= m.audioChunks;
+        m.beforeToolZero ??= m.zeroChunks;
+        m.beforeToolVoiced ??= m.voicedChunks;
+      }
       handleTools(event, send, emit, setMode);
       const content = event.serverContent;
-      if (!content) return;
+      if (!content || closed) return;
       // A VAD onset alone does not confirm the provider canceled the tutor's turn.
       if (continuous && content.interrupted && !interrupted) {
         interrupted = true;
+        finishGemini(true);
         emit({ type: "interrupt" });
       }
       caption("user", content.inputTranscription?.text);
@@ -269,11 +322,38 @@ export async function openVoice(env, provider, emit, continuous = false, attache
         if (content.turnComplete) interrupted = false;
         return;
       }
-      caption("tutor", content.outputTranscription?.text);
+      const { text, endOffset } = content.outputTranscription ?? {};
+      if (attached() && typeof text === "string" && text) {
+        const m = geminiStats();
+        m.firstCaptionMs ??= Date.now() - m.started;
+        m.captionCount++;
+        m.captionChars += text.length;
+        if (typeof endOffset === "string" && /^-?\d{1,12}(?:\.\d{1,9})?s$/.test(endOffset)) {
+          m.offsetCount++;
+          if (parseFloat(endOffset) <= 0) m.nonpositiveEnds++;
+        }
+        if (m.voicedChunks) {
+          m.afterVoicedCount++;
+          caption("tutor", text);
+        } else {
+          // Gemini can send spoken words before both the PCM and a blocking tool call.
+          if (prefix.length + text.length > 6000) return fail("음성 재생 전 자막 길이가 한도를 넘었어요.");
+          prefix += text;
+          m.beforeVoicedChars += text.length;
+        }
+      }
       for (const part of content.modelTurn?.parts || []) {
-        if (part.inlineData && !part.thought) output(part.inlineData.data);
+        if (part.thought) geminiStats().thoughtParts++;
+        else if (part.inlineData) output(part.inlineData.data);
+        if (closed) return;
+      }
+      // Allow a late caption to finish an audible generation until the next tool or turn end.
+      if (content.generationComplete && gemini) {
+        if (gemini.audioChunks === gemini.zeroChunks) finishGemini(false);
+        else gemini.generated = true;
       }
       if (content.turnComplete) {
+        finishGemini(false);
         clearTimeout(waiting);
         emit({ type: "end" });
       }

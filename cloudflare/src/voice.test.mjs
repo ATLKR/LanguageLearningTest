@@ -227,12 +227,12 @@ test("Gemini controls activity manually and delivers multi-part replies", async 
   ]);
   incoming({ serverContent: {
     inputTranscription: { text: "Tu" }, outputTranscription: { text: "Tout" },
-    modelTurn: { parts: [{ inlineData: { data: "AgA=" } }, { inlineData: { data: "AwA=" } }] },
+    modelTurn: { parts: [{ inlineData: { data: "AgE=" } }, { inlineData: { data: "AwA=" } }] },
     turnComplete: true,
   } });
   assert.deepEqual(events, [
     { type: "ready", rate: 24000 }, { type: "caption", role: "user", text: "Tu" },
-    { type: "caption", role: "tutor", text: "Tout" }, { type: "audio", data: "AgA=" },
+    { type: "caption", role: "tutor", text: "Tout" }, { type: "audio", data: "AgE=" },
     { type: "audio", data: "AwA=" }, { type: "end" },
   ]);
   voice.close();
@@ -240,18 +240,130 @@ test("Gemini controls activity manually and delivers multi-part replies", async 
 
 test("Gemini streams only spoken captions and audio around a silent cue", async t => {
   const { events, incoming, emit } = service(t);
+  const log = t.mock.method(console, "log", () => {});
   const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true);
   incoming({ setupComplete: {} });
-  incoming({ serverContent: { outputTranscription: { text: "Une " },
+  incoming({ serverContent: { outputTranscription: { text: "Une ", endOffset:"0.000s" },
     modelTurn: { parts: [{ thought: true, text: "private" }, { thought: true, inlineData: {data:"BAA="} }] } } });
+  assert.equal(events.length, 1);
+  t.mock.timers.tick(15);
   incoming({ toolCall: { functionCalls: [{ id:"a", name:"show_cue", args:{expression:"smile", gesture:"two"} }] } });
-  incoming({ serverContent: { inputTranscription: { text:"Quoi ?" }, outputTranscription: {text:"pomme."},
-    modelTurn: { parts: [{inlineData:{data:"AgA="}}] }, turnComplete:true } });
+  t.mock.timers.tick(5);
+  incoming({ serverContent: { inputTranscription: { text:"Quoi ?" }, outputTranscription: {text:"pomme", endOffset:"0.1s"},
+    modelTurn: { parts: [{inlineData:{data:"AAA="}}] } } });
+  t.mock.timers.tick(30);
+  incoming({ serverContent: { modelTurn: { parts: [{inlineData:{data:"AgE="}}] } } });
+  incoming({ serverContent: { outputTranscription:{text:".",endOffset:"unknown"}, turnComplete:true } });
   assert.deepEqual(events, [
-    { type:"ready", rate:24000 }, { type:"caption", role:"tutor", text:"Une " },
+    { type:"ready", rate:24000 },
     { type:"cue", expression:"smile", gesture:"two" }, { type:"caption", role:"user", text:"Quoi ?" },
-    { type:"caption", role:"tutor", text:"pomme." }, { type:"audio", data:"AgA=" }, { type:"end" },
+    { type:"caption", role:"tutor", text:"Une pomme" }, { type:"audio", data:"AgE=" },
+    { type:"caption", role:"tutor", text:"." }, { type:"end" },
   ]);
+  assert.deepEqual(log.mock.calls.map(c => c.arguments), [[{
+    event:"gemini.turn", interrupted:false, thoughtParts:2, firstCaptionMs:0, firstToolMs:15,
+    firstAudioMs:20, firstVoicedMs:50, audioChunks:2, zeroChunks:1, voicedChunks:1,
+    captionCount:3, captionChars:10, beforeToolCount:1, beforeToolChars:4,
+    beforeToolAudio:0, beforeToolZero:0, beforeToolVoiced:0,
+    beforeVoicedChars:9, afterVoicedCount:1, offsetCount:2, nonpositiveEnds:1, discardedChars:0,
+  }]]);
+  voice.close();
+});
+
+test("Gemini keeps speech on both sides of a tool, even with tied timestamps", async t => {
+  const { events, incoming, emit } = service(t);
+  const log = t.mock.method(console, "log", () => {});
+  const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true);
+  incoming({ setupComplete: {} });
+  const pcm = data => ({inlineData:{data}});
+  incoming({serverContent:{modelTurn:{parts:[pcm("AAA="), pcm("AgE=")]}, outputTranscription:{text:"Un, "}}});
+  incoming({toolCall:{functionCalls:[{id:"b",name:"show_cue",args:{expression:"smile",gesture:"two"}}]}});
+  incoming({serverContent:{modelTurn:{parts:[pcm("AwE=")]}, outputTranscription:{text:"deux !"}, turnComplete:true}});
+  assert.deepEqual(events.map(e => e.text ?? e.type), ["ready","Un, ","audio","cue","deux !","audio","end"]);
+  const [m] = log.mock.calls[0].arguments;
+  assert.deepEqual([m.beforeToolAudio,m.beforeToolZero,m.beforeToolVoiced,m.firstVoicedMs,m.firstToolMs],[2,1,1,0,0]);
+  voice.close();
+});
+
+test("Gemini retains late spoken fragments until turnComplete and isolates silent tool generations", async t => {
+  const { events, incoming, emit } = service(t);
+  const log = t.mock.method(console, "log", () => {});
+  const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true);
+  incoming({ setupComplete: {} });
+  const push = serverContent => incoming({serverContent});
+  const say = (text, data) => push({outputTranscription:{text}, modelTurn:{parts:[{inlineData:{data}}]}});
+  const tool = id => incoming({toolCall:{functionCalls:[{id,name:"show_cue",args:{expression:"nod",gesture:"none"}}]}});
+  const heard = () => events.filter(e => e.type === "caption").map(e => e.text).join("");
+  say("Bon","AgE=");
+  push({generationComplete:true});
+  push({outputTranscription:{text:"jour"}});
+  push({turnComplete:true});
+  assert.equal(heard(),"Bonjour");
+  assert.equal(log.mock.callCount(),1);
+  assert.equal(log.mock.calls[0].arguments[0].discardedChars,0);
+  say("silent","AAA=");
+  push({generationComplete:true});
+  tool("a");
+  say(" !","AgE=");
+  push({generationComplete:true});
+  tool("b");
+  say("unspoken","AAA=");
+  push({turnComplete:true});
+  assert.equal(heard(),"Bonjour !");
+  say("Dou","AgA=");
+  push({generationComplete:true});
+  push({outputTranscription:{text:"x."}});
+  push({turnComplete:true});
+  assert.equal(heard(),"Bonjour !Doux.");
+  voice.close();
+});
+
+test("Gemini keeps quiet speech and pauses but drops silent, canceled and detached prefixes", async t => {
+  const { events, incoming, emit } = service(t);
+  const log = t.mock.method(console, "log", () => {});
+  let attached = true;
+  const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true, () => attached);
+  incoming({ setupComplete: {} });
+  const push = serverContent => incoming({serverContent});
+  const prefix = text => push({outputTranscription:{text}});
+  const audio = data => push({modelTurn:{parts:[{inlineData:{data}}]}});
+  prefix("private");
+  audio("AAA=");
+  push({generationComplete:true});
+  push({turnComplete:true});
+  prefix("canceled");
+  push({interrupted:true});
+  prefix("stale");
+  push({turnComplete:true});
+  prefix("discard");
+  voice.interrupt();
+  attached = false;
+  prefix("detached");
+  attached = true;
+  prefix("천천히");
+  audio("AgA=");
+  audio("AAA=");
+  audio("AgE=");
+  audio("AAA=");
+  prefix(" please");
+  push({turnComplete:true});
+  prefix("Tout doux.");
+  audio("AwA=");
+  push({turnComplete:true});
+  assert.deepEqual(events.filter(e => e.type === "caption").map(e => e.text), ["천천히"," please","Tout doux."]);
+  assert.deepEqual(events.filter(e => e.type === "audio").map(e => e.data), ["AgA=","AAA=","AgE=","AAA=","AwA="]);
+  assert.deepEqual(log.mock.calls.map(c => c.arguments[0].discardedChars), [7,8,7,0]);
+  assert.doesNotMatch(JSON.stringify(log.mock.calls), /private|stale|detached|please|doux/);
+  voice.close();
+});
+
+test("Gemini bounds pre-audio text and closes on overflow without exposing it", async t => {
+  const { events, incoming, emit, socket } = service(t);
+  const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true);
+  incoming({ setupComplete: {} });
+  for (let i = 0; i < 2; i++) incoming({serverContent:{outputTranscription:{text:"x".repeat(3001)}}});
+  assert.deepEqual(events.map(e => e.type), ["ready", "error"]);
+  assert.equal(socket.readyState, 3);
   voice.close();
 });
 

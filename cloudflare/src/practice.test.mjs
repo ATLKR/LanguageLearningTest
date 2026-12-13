@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { resolveObjectURL } from "node:buffer";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -26,7 +27,10 @@ class AudioContext {
   close() {}
   createMediaStreamSource() { return {connect:node => node}; }
   createAnalyser() { return {connect:noop, fftSize:128, getFloatTimeDomainData:noop, getByteFrequencyData:noop}; }
-  createBuffer(_, n, rate) { return {duration:n/rate, getChannelData:() => new Float32Array(n)}; }
+  createBuffer(_, n, rate) {
+    const pcm = new Float32Array(n);
+    return {duration:n/rate, length:n, getChannelData:() => pcm};
+  }
   createBufferSource() {
     return {playbackRate:{}, connect:noop, start(t){ this.at = t; played.push(this); }, stop(){ this.stopped = true; }};
   }
@@ -47,7 +51,7 @@ class WebSocket {
 const events = {}, storage = new Map();
 const browser = vm.createContext({
   crypto, sessionStorage:{setItem:(k,v) => storage.set(k,v), getItem:k => storage.get(k), removeItem:k => storage.delete(k)},
-  AudioContext, WebSocket, URL, atob, performance, location:{href:"https://example.com/", protocol:"https:"},
+  AudioContext, WebSocket, URL, Blob, TextEncoder, atob, performance, location:{href:"https://example.com/", protocol:"https:"},
   AudioWorkletNode:class { port = port = {postMessage:noop}; connect() {} },
   document:{ getElementById:id => ui[id], querySelector:() => provider, querySelectorAll:() => [provider],
     addEventListener:(type, fn) => { events[type] = fn; } },
@@ -536,6 +540,9 @@ for (provider.value of ["gemini", "openai"]) {
 }
 
 // A paid check is a single foreground turn. A file selection alone cannot send anything.
+assert.equal(ui.saveReply.href,undefined);
+ui.replyAudio.pause = ui.replyAudio.load = noop;
+ui.replyAudio.removeAttribute = ui.saveReply.removeAttribute = function(key) { delete this[key]; };
 const wav = Buffer.alloc(44 + 4 * 1280);
 wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
 wav.writeUInt32LE(16,16); wav.writeUInt16LE(1,20); wav.writeUInt16LE(1,22);
@@ -613,18 +620,36 @@ for (provider.value of ["gemini","openai"]) {
   ws.emit("cue",{gesture:"wave"});
   if (provider.value === "gemini") ws.emit("caption",{role:"user",text:"Salut"});
   ws.emit("caption",{role:"tutor",text:"jour"});
-  ws.emit("audio",{...audio,id:1});
+  ws.emit("audio",{data:btoa("\0\x80\xff\x7f" + "\0".repeat(19196)),id:1});
   const answer = played.at(-1);
   ctx.currentTime = answer.at + .14;
   ws.emit("frames",{id:1,fps:25,frames:[btoa("a"),btoa("b")]});
   frame(); frame();
   ws.emit("end");
   assert.equal(ui.qualityResult.textContent,"");
+  assert.equal(ui.saveReply.href,undefined);
   answer.onended();
   assert.match(ui.qualityResult.textContent,/보낸 도형 .*(원|정사각형).*Bonjour.*wave.*재생 완료 분량 0\.60초.*마지막 음성 감지 → 첫 재생 예약 1740ms.*스피커 출력 지연 제외.*고유 프레임 1.*수신 2.*지연 1/s);
   assert.doesNotMatch(ui.qualityResult.textContent,/Salut|Pardon|two|three/);
   assert.equal(ws.sent.at(-1),"stop");
+  const url = ui.saveReply.href;
+  assert.equal(ui.replyAudio.src,url);
+  assert.equal(ui.checkReply.hidden,false);
+  assert.ok(!ui.saveReply.download);
+  ui.saveReply.onclick();
+  assert.match(ui.saveReply.download,/^camille-reply-\d{13}\.wav$/);
+  const reply = Buffer.from(await resolveObjectURL(url).arrayBuffer());
+  assert.equal(reply.length,19244);
+  assert.equal(reply.toString("ascii",0,4),"RIFF");
+  assert.equal(reply.readUInt32LE(24),16000);
+  assert.equal(reply.readUInt32LE(40),19200);
+  assert.equal(reply.readInt16LE(44),-32768);
+  assert.equal(reply.readInt16LE(46),32767);
   visible(false);
+  assert.equal(ui.checkReply.hidden,true);
+  assert.equal(ui.replyAudio.src,undefined);
+  assert.equal(ui.saveReply.href,undefined);
+  assert.equal(resolveObjectURL(url),undefined);
   assert.equal(ui.qualityResult.textContent,"");
   visible(true);
 }
@@ -642,6 +667,30 @@ for (const shutdown of [() => visible(false), () => limit(), () => ws.onclose()]
   assert.equal(storage.size,0);
 }
 ui.gpu.checked = false;
+// Keep at most a complete ten-second synthetic reply, even across multiple packets.
+provider.value = "gemini";
+for (const extra of [0,1]) {
+  select();
+  await ui.check.onclick();
+  ws.emit("ready",{gpu:false, rate:24000});
+  for (let i=0; i<40; i++) packet();
+  for (const n of [120000,120000+extra]) {
+    ws.emit("audio",{data:btoa("\0".repeat(n*2))});
+    played.at(-1).onended();
+  }
+  ws.emit("end");
+  const url = ui.saveReply.href;
+  if (extra) assert.equal(url,undefined);
+  else {
+    const reply = Buffer.from(await resolveObjectURL(url).arrayBuffer());
+    assert.equal(reply.length,480044);
+    assert.equal(reply.readUInt32LE(24),24000);
+    ui.diagnostics.open = false;
+    await ui.diagnostics.ontoggle();
+    assert.equal(resolveObjectURL(url),undefined);
+  }
+}
+provider.value = "openai";
 // A paid one-shot check cannot wait for another learner turn after a failed response.
 select();
 await ui.check.onclick();
@@ -661,6 +710,7 @@ packet();
 assert.equal(ws,failedCheck);
 assert.equal(ws.sent.filter(t => t==="stop").length,1);
 assert.match(ui.qualityResult.textContent,/^점검 실패 · Astra 응답을 받지 못했어요\./);
+assert.equal(ui.saveReply.href,undefined);
 assert.doesNotMatch(ui.qualityResult.textContent,/재생 예약|제한 시간|마쳤어요/);
 wav.fill(0,44);
 select();

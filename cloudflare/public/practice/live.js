@@ -93,7 +93,7 @@ async function loadOptions() {
 }
 $('setup').onchange = update
 $('sample').onchange = () => {
-  $('qualityResult').textContent = ''
+  clearCheckResult()
   update()
 }
 loadOptions()
@@ -109,7 +109,7 @@ const connections = {
 const phases = {gpu:'GPU 할당 중', renderer:'얼굴 준비 중', voice:'음성 연결 중', ready:'수업 연결됨'}
 $('diagnostics').ontoggle = $('refreshStatus').onclick = async () => {
   const button = $('refreshStatus')
-  if (!$('diagnostics').open) $('qualityResult').textContent = ''
+  if (!$('diagnostics').open) clearCheckResult()
   if (!$('diagnostics').open || $('diagnostics').hidden || button.disabled) return
   const summary = $('connectionState')
   button.disabled = true
@@ -224,7 +224,10 @@ function stop(message, replaced = false) {
   update()
   clock(0)
   status(message)
-  if (s.check && !document.hidden) $('qualityResult').scrollIntoView?.({block:'nearest'})
+  if (s.check && !document.hidden) {
+    const result = $('checkReply').hidden ? $('qualityResult') : $('checkReply')
+    result.scrollIntoView?.({block:'nearest'})
+  }
 }
 
 function detach(retry = false) {
@@ -256,7 +259,8 @@ function resume() {
 
 function leave() {
   detach()
-  $('sample').value = $('qualityResult').textContent = ''
+  $('sample').value = ''
+  clearCheckResult()
   $('check').disabled = true
 }
 window.addEventListener('pagehide', leave)
@@ -431,6 +435,7 @@ function interrupt(s) {
   s.pose = s.cue = s.pendingCue = null
   if (s.check) {
     s.check.delay = null
+    s.check.samples = s.check.reply.length = 0
     s.check.played = s.check.rendered = s.timedFrames = s.lateFrames = 0
     s.check.gestures.clear()
   }
@@ -664,7 +669,13 @@ function play(s, buf, id) {
   }
   src.onended = () => {
     if (active !== s || !s.sources.delete(src)) return
-    if (reply) s.check.played += buf.duration / speed
+    if (reply) {
+      const q = s.check
+      q.played += buf.duration / speed
+      q.samples += buf.length
+      if (q.samples <= s.rate * 10) q.reply.push(buf)
+      else q.reply.length = 0
+    }
     if (!s.sources.size) {
       if (!s.turn) clearOverlap(s)
       s.replay = false
@@ -781,9 +792,11 @@ function receive(s, msg) {
         const v = bytes.charCodeAt(2*i) | (bytes.charCodeAt(2*i+1) << 8)
         floats[i] = (v >= 32768 ? v - 65536 : v) / 32768
       }
-      if (!s.turn) s.chunks.length = 0
+      if (!s.check) {
+        if (!s.turn) s.chunks.length = 0
+        s.chunks.push(buf)
+      }
       s.turn = true
-      s.chunks.push(buf)
       const first = !s.sources.size
       play(s, buf, msg.id)
       if (first) controls(s)
@@ -854,8 +867,50 @@ async function prepareCheck(q, file) {
   if (!q.image?.startsWith('/9j/') || q.image.length > 65536) throw Error()
 }
 
+function clearCheckResult() {
+  $('qualityResult').textContent = ''
+  const link = $('saveReply'), player = $('replyAudio')
+  if (!link.href) return
+  $('checkReply').hidden = true
+  player.pause()
+  player.removeAttribute('src')
+  player.load()
+  URL.revokeObjectURL(link.href)
+  link.removeAttribute('href')
+  link.download = ''
+}
+
+$('saveReply').onclick = () => { $('saveReply').download = 'camille-reply-' + Date.now() + '.wav' }
+
+function showCheckReply({check:{reply, samples}, rate}) {
+  if (document.hidden || !reply.length) return
+  // Rebuild PCM16 from completed tutor buffers only, at the provider's original speed.
+  const bytes = new Uint8Array(44 + samples * 2)
+  const wav = new DataView(bytes.buffer)
+  const text = new TextEncoder()
+  bytes.set(text.encode('RIFF....WAVEfmt '))
+  wav.setUint32(4, bytes.length - 8, true)
+  wav.setUint32(16, 16, true)
+  wav.setUint16(20, 1, true)
+  wav.setUint16(22, 1, true)
+  wav.setUint32(24, rate, true)
+  wav.setUint32(28, rate * 2, true)
+  wav.setUint16(32, 2, true)
+  wav.setUint16(34, 16, true)
+  bytes.set(text.encode('data'), 36)
+  wav.setUint32(40, samples * 2, true)
+  let i = 44
+  for (const buf of reply) for (const sample of buf.getChannelData(0)) {
+    wav.setInt16(i, sample * 32768, true)
+    i += 2
+  }
+  $('replyAudio').src = $('saveReply').href = URL.createObjectURL(new Blob([bytes], {type:'audio/wav'}))
+  $('checkReply').hidden = false
+}
+
 function finishCheck(s) {
-  if (s.check?.delay != null && s.check.played && s.muted && !s.turn && !s.sources.size) stop('점검을 마쳤어요.')
+  if (s.check?.delay == null || !s.check.played || !s.muted || s.turn || s.sources.size) return
+  try { showCheckReply(s) } finally { stop('점검을 마쳤어요.') }
 }
 
 function runCheck(s) {
@@ -894,7 +949,8 @@ $('check').onclick = () => {
 
 async function start(saved, file) {
   $('diagnostics').open = false
-  $('sample').value = $('qualityResult').textContent = ''
+  $('sample').value = ''
+  clearCheckResult()
   $('check').disabled = true
   const gpu = !!saved?.room || $('gpu').checked
   // A one-shot check has no resumable room. Socket loss also ends GPU use.
@@ -902,7 +958,7 @@ async function start(saved, file) {
   const s = active = {
     provider:saved?.provider || choice().value, room, noiseWindow:[],
     attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started,
-    gpu, check:file ? {gpu, gestures:new Set(), played:0, rendered:0} : null,
+    gpu, check:file ? {gpu, gestures:new Set(), played:0, rendered:0, samples:0, reply:[]} : null,
     muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
     timedFrames:0, lateFrames:0, level:0,
     next:0, input:0, output:0, noise:.003, overlap:[], quietUntil:0, silent:!!file || (saved?.silent ?? $('startMuted').checked)

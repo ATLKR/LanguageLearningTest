@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import face from './camille.json' with { type: 'json' }
 import { createHand } from './hand.js'
 
-// The two exposures of the original character are already lit. Calibrate both
+// The exposures of the original character are already lit. Calibrate them
 // to the original face mesh so the Colab lip coordinates stay unchanged.
 const width = 1122, height = 1402, distance = 2250
 const { sin, exp, PI } = Math
@@ -23,8 +23,8 @@ const vertexShader = `
   }
 `
 const fragmentShader = `
-  uniform sampler2D portrait, expression;
-  uniform float blink, jaw;
+  uniform sampler2D portrait, expression, atlas;
+  uniform float blink, jaw, neutral, rounded;
   varying vec2 resting, talking;
   varying float referenceW, lowerRise;
   void main() {
@@ -36,6 +36,27 @@ const fragmentShader = `
     vec4 skin = texture2D(portrait, studio / 1254.);
     float lips = 1. - smoothstep(.82, 1.2, length((p - vec2(555.,780.)) / vec2(135.,61.)));
     float blend = lips * smoothstep(.04,.42,jaw);
+    // Adjacent native-resolution crops from the studio camera. Register the
+    // lip seam on the resting mesh, leaving the nose, glasses and chin alone.
+    vec2 crop = studio - vec2(484.,648.);
+    float cheeks = (1.-smoothstep(.68,1.,length((crop-vec2(161.,94.))/vec2(147.,83.))))
+      * smoothstep(33.,63.,crop.y);
+    if (cheeks>0. && (neutral>0. || rounded>0.)) {
+      float x = p.x - 555.;
+      float y = p.y - 778. + .11*x + .00116*x*x;
+      vec2 rest = vec2(161.+.75*x, 93.7-.061*x-.00021*x*x+.75*y);
+      vec2 quiet = mix(crop,rest,lips);
+      skin.rgb = mix(skin.rgb,texture2D(atlas,quiet/vec2(640.,192.)).rgb*.87,neutral*cheeks);
+      if (rounded>0.) {
+        // Sample each lip on its own side of the photographed opening.
+        float rim = 1.-smoothstep(.63,1.,length(vec2(x/37.,y/27.)));
+        float side = smoothstep(-2.,22.,detailUV.y-p.y)*2.-1.;
+        vec2 pursed = vec2(481.+.59*x,107.-.055*x+.94*y+6.*rim*side);
+        // Blend light, never interpolate across the two different chin folds.
+        skin.rgb = mix(skin.rgb,texture2D(atlas,pursed/vec2(640.,192.)).rgb*.91,rounded*cheeks*lips);
+        blend *= 1.-rounded;
+      }
+    }
     if (blink > 0. && p.y < 620.) {
       // The two lash arcs differ in the closed-eye exposure. Track their
       // leading edge, keeping a narrow transition over the uncovered iris.
@@ -70,10 +91,19 @@ export async function createCamille(canvas) {
   const camera = new THREE.PerspectiveCamera(30, 1, 100, 7000)
   camera.position.set(-35,78,distance)
   const scene = new THREE.Scene()
-  const uniforms = {portrait:{value:portrait}, expression:{value:expression}, blink:{value:0}, jaw:{value:0}}
+  const uniforms = {portrait:{value:portrait}, expression:{value:expression}, blink:{value:0}, jaw:{value:0},
+    atlas:{value:portrait}, neutral:{value:0}, rounded:{value:0}}
+  // Optional on older deployments. Never delay first paint or voice startup.
+  let disposed = false, ready = 0
+  loader.loadAsync('./articulation.webp').then(map => {
+    if (disposed || map.image.width!==640 || map.image.height!==192) return map.dispose()
+    map.flipY = false
+    map.colorSpace = THREE.SRGBColorSpace
+    uniforms.atlas.value = map
+  }, () => {}) // Keep the original two exposures on fetch/decode failure.
   const skin = new THREE.ShaderMaterial({uniforms, vertexShader, fragmentShader, side:THREE.DoubleSide})
   const shape = new THREE.BufferGeometry()
-  const { vertices, indices } = face
+  const { vertices } = face, indices = face.indices.slice()
   const uv = [], articulation = [], points = []
   let packetSize = 1
   // MediaPipe 3D landmarks + fitted hair, shoulders and room. Per vertex:
@@ -105,12 +135,22 @@ export async function createCamille(canvas) {
     uv.push(x,y)
     articulation.push(x+dx,y+dy)
   }
-  const position = new THREE.Float32BufferAttribute(new Float32Array(points.length * 3), 3)
+  // One inner rim on the same mesh. Pairs run from left to right along the
+  // upper and lower lips. The extra faces collapse when the lips unround.
+  const rim = [191,95,80,88,81,178,82,87,13,14,312,317,311,402,310,318,415,324]
+  const surface = points.concat(rim.map(i=>points[i]))
+  for (let j=0;j<rim.length;j++) {
+    const i = rim[j], end = points.length+j
+    uv.push(uv[i*2],uv[i*2+1])
+    articulation.push(articulation[i*2],articulation[i*2+1])
+    if (j>=2) indices.push(rim[j-2],i,end, rim[j-2],end,end-2)
+  }
+  const position = new THREE.Float32BufferAttribute(new Float32Array(surface.length * 3), 3)
   position.setUsage(THREE.DynamicDrawUsage)
   shape.setAttribute('position',position)
   shape.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2))
-  shape.setAttribute('depth',new THREE.Float32BufferAttribute(points.map(p => 1-p.z/distance),1))
-  shape.setAttribute('lidTravel',new THREE.Float32BufferAttribute(points.map(p => p.travel),1))
+  shape.setAttribute('depth',new THREE.Float32BufferAttribute(surface.map(p => 1-p.z/distance),1))
+  shape.setAttribute('lidTravel',new THREE.Float32BufferAttribute(surface.map(p => p.travel),1))
   shape.setAttribute('articulation',new THREE.Float32BufferAttribute(articulation,2))
   shape.setIndex(indices)
   scene.add(new THREE.Mesh(shape,skin))
@@ -129,6 +169,8 @@ export async function createCamille(canvas) {
     const y = 764 - .08*x + .00065*x*x + Math.max(5*smoothstep(Math.abs(x),40,72),(row-1)*8)
     cavity.attributes.uv.setXY(i,(554+x)/width,y/height)
   }
+  const archUV = cavity.attributes.uv.setUsage(THREE.DynamicDrawUsage)
+  const teeth = archUV.array.slice()
   scene.add(mouth)
   const hand = createHand(scene)
   const resize = new ResizeObserver(() => {
@@ -142,6 +184,7 @@ export async function createCamille(canvas) {
   resize.observe(canvas)
   const angle = new THREE.Euler(), rotation = new THREE.Quaternion()
   const pivot = new THREE.Vector3(-24,84,-165), pt = new THREE.Vector3()
+  const opposite = new THREE.Vector3(), midpoint = new THREE.Vector3()
   const rest = new THREE.Vector3(), target = rest.clone(), follow = rest.clone(), posture = rest.clone()
   let shiftAt = 0
   let last = 0, nextBlink = 2.4, nodAt = -4, voiced = 0, lastVoice = -4
@@ -173,6 +216,13 @@ export async function createCamille(canvas) {
       const relaxed = silent ? move*attention*(1-smile)*(1-gasp) : 0
       jaw = gpu ? gpu[0]/255 : damp(jaw,speaking ? Math.min(1,volume*1.27) : gasp,26,dt)
       round = damp(round,speaking ? jaw*(.55-vowel) : 0,19,dt)
+      if (uniforms.atlas.value!==portrait) ready = damp(ready,1,15,dt)
+      uniforms.neutral.value = ready*(1-smile)*(1-gasp)
+      // Invert kernel.js's Z displacement at the upper lip centre (unit
+      // influence). Subtracting jaw motion avoids mistaking an open /a/ for /u/.
+      const centre = points[13]
+      const protrusion = gpu ? ((gpu[centre.offset+2]-128)/2-jaw*centre.dz)/22 : round*3.5
+      const rounded = uniforms.rounded.value = ready*smoothstep(protrusion,.22,.65)*smoothstep(jaw,.02,.12)
       const hearing = listening && !speaking && userVoice > .022*8
       if (!thinking || hearing || speaking || resumed) thinkingAt = undefined
       else thinkingAt ??= t
@@ -259,20 +309,37 @@ export async function createCamille(canvas) {
             y+ay+14*grin-drop,z+az-4*grin+28*purse,h)
         }
       }
+      // Pull the side pairs inward on a curve, keeping the outer pairs in
+      // contact and the centre open as the jaw lowers.
+      midpoint.fromBufferAttribute(position,13).lerp(pt.fromBufferAttribute(position,14),.5)
+      for (let j=0;j<rim.length;j++) {
+        const i = rim[j], section = Math.abs(4-Math.floor(j/2))
+        const inset = section===3 ? .36 : section===2 ? .22 : 0
+        opposite.fromBufferAttribute(position,rim[j^1])
+        pt.fromBufferAttribute(position,i).lerp(opposite,rounded*(section>=3 ? .5 : .06))
+          .lerp(midpoint,rounded*inset)
+        position.setXYZ(points.length+j,pt.x,pt.y,pt.z)
+      }
       position.needsUpdate = true
       mouth.visible = jaw>.002
       if (mouth.visible) {
+        // When the lips hide the incisors, look past them to the tongue.
+        const recess = smoothstep(rounded,.42,.87)
         for (let i=0;i<inner.count;i++) {
           const x = (i%17-8)*12, row = Math.floor(i/17)
           const z = -9-.006*x*x-(row>3 ? 22 : 0)
           // Rounded lips shade the recess, leaving light on the tongue tip.
           const light = 1-gasp*(.62+.23*smoothstep(-z,12,50)-.38*smoothstep(row,4,7))
-          shade.setXYZ(i,light,light,light)
+          archUV.setXY(i,teeth[2*i]*(1-recess)+(554+.6*x)/width*recess,
+            teeth[2*i+1]*(1-recess)+(785+3*row)/height*recess)
+          const exposure = light*((1-rounded)**2+recess*(.22+.28*smoothstep(row,1,6)))
+          shade.setXYZ(i,exposure,exposure,exposure)
           // Extend the backing behind raised corners without moving the teeth.
           const y = 775-.08*x-jaw*11+(row-1)*10-Math.max(0,row-3)*(1-jaw)*4-(row===0 ? 22 : 0)
           pose(inner,i,(x-6)*(1-z/distance),(height/2-y)*(1-z/distance),z,1)
         }
         inner.needsUpdate = true
+        archUV.needsUpdate = true
         shade.needsUpdate = true
       }
       hand.update({cue,now,move,mode})
@@ -280,6 +347,8 @@ export async function createCamille(canvas) {
       return !!gpu
     },
     dispose() {
+      disposed = true
+      if (uniforms.atlas.value!==portrait) uniforms.atlas.value.dispose()
       resize.disconnect()
       hand.dispose()
       for (const item of [portrait,expression,skin,shape,cavity,mouth.material,renderer]) item.dispose()

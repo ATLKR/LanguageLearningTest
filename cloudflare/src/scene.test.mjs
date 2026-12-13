@@ -1,15 +1,23 @@
 import { registerHooks } from 'node:module'
 import assert from 'node:assert/strict'
+import mesh from './camille.json' with { type:'json' }
 
 // Exercise the actual CPU mesh with no display, images or real timers.
 const mock = `
   export * from '${import.meta.resolve('three')}'
-  export class TextureLoader { loadAsync() { return {} } }
+  export class TextureLoader {
+    async loadAsync(path) {
+      if (path.endsWith('articulation.webp') && globalThis.missingAtlas) throw Error('404')
+      return {image:{width:640,height:192}}
+    }
+  }
   export class WebGLRenderer {
     setPixelRatio() {}
     render(scene) {
       globalThis.face = scene.children[0].geometry.attributes.position
+      globalThis.material = scene.children[0].material.uniforms
       globalThis.arch = scene.children[1].geometry.attributes.position
+      globalThis.archUV = scene.children[1].geometry.attributes.uv
       globalThis.shade = scene.children[1].geometry.attributes.color
       globalThis.handVisible = !!scene.children[2]?.visible
     }
@@ -104,6 +112,41 @@ assert.equal(scene.update({...voice,pose:gpu.subarray(1)}), false)
 await pose({speaking:true,volume:.3,...cue('smile')})
 assert.ok(arch.getY(15) > face.getY(415) && arch.getZ(15) < face.getZ(415))
 assert.ok(shade.array.every(value => value===1))
+// Match kernel.js half-pixel XYZ packing, including jaw depth independent of
+// protrusion. At the same jaw opening a rounded vowel covers the incisors.
+function packet(jaw, round) {
+  const values = [255*jaw]
+  for (let i=0; i<468*7; i+=7) {
+    const [u,v,,,dx,dy,dz] = mesh.vertices.slice(i,i+7)
+    if (v<700) continue
+    const x=u-555, y=v-779
+    const lip = round*Math.max(0,1-(x/141)**2-(y/69)**2)
+    for (const delta of [jaw*dx-.42*x*lip,-jaw*dy+.16*y*lip,jaw*dz+22*lip]) values.push(128+2*delta)
+  }
+  return new Uint8ClampedArray(values)
+}
+const rounded = {speaking:true,pose:packet(.35,.8)}
+await pose({})
+assert.ok(material.neutral.value>.95)
+await pose({speaking:true,pose:packet(.35,0)})
+assert.equal(material.rounded.value,0)
+assert.ok(archUV.getY(42)*1402<780) // visible incisor
+const aperture = face.getY(81)-face.getY(178)
+assert.ok(aperture>8)
+await pose(rounded)
+assert.ok(material.rounded.value>.95 && archUV.getY(42)*1402>785) // behind teeth
+assert.ok(shade.getX(110)>shade.getX(42) && shade.getX(42)>.1)
+const rim = mesh.vertices.length/7
+assert.ok(face.getY(rim+4)-face.getY(rim+5)>aperture/2)
+assert.ok(Math.abs(face.getY(rim+2)-face.getY(rim+3))<.01)
+assert.ok(Math.abs(face.getY(81)-face.getY(178)-aperture)<1)
+await pose({speaking:true,volume:.32,vowel:.08})
+assert.ok(material.rounded.value>.9)
+globalThis.missingAtlas = true
+await pose(rounded)
+assert.equal(material.rounded.value,0)
+assert.equal(shade.getX(42),1)
+globalThis.missingAtlas = false
 assert.ok((await pose(cue('nod'), false, 160))[3] < (await pose({}, false, 160))[3])
 assert.deepEqual(await pose(cue('curious'), true), await pose({}, true))
 await pose({cue:{expression:'smile',gesture:'wave',at:0}})
