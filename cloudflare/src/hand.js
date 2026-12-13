@@ -4,8 +4,14 @@ const {cos, sin, PI} = Math
 const {smoothstep} = THREE.MathUtils
 const sides = 24
 // Right hand, palm towards camera. Dimensions in mm from the wrist crease.
-// MCP x, y, finger length, base radius, natural spread (index to little finger).
-const digits = [[27,84,74,9,.14], [8,87,82,9.3,.02], [-11,83,76,8.8,-.105], [-28,75,61,7.6,-.28]]
+// MCP x, y, length, radius, spread; curled joint flexion (MCP, PIP, DIP),
+// inward yaw and depth of the arched knuckles, index through little finger.
+const digits = [
+  [27,84,74,9,.14,1.27,1.76,.96,-.12,-4],
+  [8,87,82,9.3,.02,1.39,1.7,1.07,-.035,-2],
+  [-11,83,76,8.8,-.105,1.48,1.64,1.16,.066,0],
+  [-28,75,61,7.6,-.28,1.57,1.59,1.2,.185,4]
+]
 const arm = [
   [-285,45,36],[-105,36,29],[-40,27,21],[-12,24,18],[-4,24,17],[0,24,16.5],
   [3,24,17],[11,26,17],[24,29,17],[35,32,16],[48,35,15],[60,37,14],
@@ -25,18 +31,21 @@ const skin = new THREE.Color(0xcc9071), nail = new THREE.Color(0xc68778)
 
 // Match the diffused window and warm edge light baked into the studio portrait.
 const vertexShader = `
-  attribute vec3 pad;
-  varying vec3 n, tint, local, finger;
+  attribute vec4 pad;
+  attribute vec3 rest;
+  varying vec3 n, tint, local;
+  varying vec4 finger;
   void main() {
     n = normalMatrix*normal;
     tint = color;
-    local = position;
+    local = rest;
     finger = pad;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);
   }
 `
 const fragmentShader = `
-  varying vec3 n, tint, local, finger;
+  varying vec3 n, tint, local;
+  varying vec4 finger;
   float crease(float d) { return .7*(1.-smoothstep(.1,.97,abs(d)))+.3*exp2(-.18*d*d); }
   float patchLight(vec2 p) { return exp2(-dot(p,p)); }
   void main() {
@@ -66,14 +75,20 @@ const fragmentShader = `
     if (root<1.) {
       // Work in finger coordinates so the creases stay on the joint as it curls.
       float d = 78.*finger.y + .85*finger.x*finger.x;
-      float joint = (crease(d-38.6)+.55*crease(d-36.)+crease(d-59.6))*(1.-finger.x*finger.x);
+      float joint = crease(d-59.6);
+      if (finger.w<.5) joint += crease(d-38.6)+.55*crease(d-36.);
+      joint *= 1.-finger.x*finger.x;
       folds = mix(joint,folds,root);
-      pads = mix(smoothstep(.65,.89,finger.y)+.52*crease((d-37.)*.17),pads,root);
+      pads = mix(smoothstep(.65,.89,finger.y)+.52*(1.-finger.w)*crease((d-37.)*.17),pads,root);
     }
     float grain = fract(sin(dot(floor(local*1.5),vec3(12.99,78.23,39.42)))*43758.55);
+    vec2 plate = vec2(finger.x/.72,(finger.y-.9)/.098);
+    float nail = (1.-smoothstep(.78,1.12,dot(plate,plate)))*smoothstep(.55,.8,-finger.z);
     vec3 albedo = tint*(1.+vec3(.045,-.134,-.09)*pads);
+    albedo *= 1.+nail*(vec3(.06,.11,.16)+.4*smoothstep(.936,.961,finger.y));
     float lines = folds*smoothstep(.12,.87,finger.z);
-    gl_FragColor = vec4(albedo*shade*(.951+.098*grain-.16*lines)+.018*pow(sheen,24.),1.);
+    float specular = (.012+.009*grain+.03*nail)*pow(sheen,18.+9.*grain+18.*nail);
+    gl_FragColor = vec4(albedo*shade*(.951+.098*grain-.16*lines)+specular,1.);
     #include <colorspace_fragment>
   }
 `
@@ -139,7 +154,7 @@ function geometry() {
   }
   const smooth = new Float32Array(weld.size*3)
   const position = new THREE.Float32BufferAttribute(new Float32Array(count * 3), 3)
-  const color = position.clone(), pad = position.clone()
+  const color = position.clone(), pad = new THREE.Float32BufferAttribute(new Float32Array(count*4),4)
   mesh.setAttribute('position', position)
   mesh.setAttribute('color', color)
   mesh.setAttribute('pad', pad)
@@ -148,26 +163,31 @@ function geometry() {
   function pose(gesture, open, wave) {
     const up = gesture==='thumbs_up'
     let index = 0, nJoints = 0
-    function ring(rx, rz, shade, nailAt = -1, back = -1, row = null) {
+    function ring(rx, rz, shade, nailAt = -1, row = null) {
+      const thumb = index>=bases[4]
+      // Opposition rolls the thumb. Keep the single IP crease on the pad
+      // opposite the nail, even when the distal phalanx faces the camera.
+      const roll = thumb && counts[gesture]<4 ? (up ? 1 : -1) : 0
       if (counts[gesture]<4 && (nailAt===.32 || nailAt===.58 || nailAt===.88))
         joints[nJoints++].set(p.x,p.y,p.z,rx)
       for (let j=0; j<sides; j++) {
         if (row?.[j]===-1) continue
         const a = j*2*PI/sides, x = cos(a), z = sin(a)
-        const plate = nailAt > .79 && z*back > .6 && (x/.72)**2 + ((nailAt-.9)/.098)**2 < 1
+        const side = roll ? -roll*z : x, front = roll ? roll*x : z
+        const plate = nailAt > .79 && front < -.6 && (side/.72)**2 + ((nailAt-.9)/.098)**2 < 1
         const tint = plate ? nail : skin
-        const light = plate ? (nailAt>.95 ? 1.25 : 1.03) : 1-(1-shade)*Math.max(0,z)
-        const dx = x*rx
+        const light = plate ? 1 : 1-(1-shade)*Math.max(0,front)
+        const dx = x*(rx+(plate && roll ? .3 : 0))
         // The fleshy heel of the thumb and the little-finger pad flank a shallow hollow.
         const heel = nailAt===-1 && z>0
           ? smoothstep(p.y,0,24)*(1-smoothstep(p.y,36,72))*(18*x*x+3*x-5) : 0
         const flatten = nailAt > 0 ? 1+.19*x*x : 1
-        const dz = z*(rz*flatten+heel+(plate ? .3 : 0))
+        const dz = z*(rz*flatten+heel+(plate && !roll ? .3 : 0))
         if (row===edge) {
           const [kx,ky,kz] = knuckles[Math.min(j,sides-j)]
           position.setXYZ(index,kx,ky,j>12 ? -kz : kz)
         } else position.setXYZ(index, p.x+u.x*dx+v.x*dz, p.y+u.y*dx+v.y*dz, p.z+u.z*dx+v.z*dz)
-        pad.setXYZ(index,x,nailAt,z)
+        pad.setXYZW(index,side,nailAt,front,thumb ? 1 : 0)
         color.setXYZ(index++, tint.r*light, tint.g*light, tint.b*light)
       }
     }
@@ -178,7 +198,7 @@ function geometry() {
       const c = cos(angle), s = sin(angle), x = Math.min(0,y)*.16
       p.set(c*x-s*y, s*x+c*y, Math.min(0,y)*.07)
       u.set(c,s,0)
-      ring(rx,rz,y===0 ? .83 : 1,-1,-1,palm[i])
+      ring(rx,rz,y===0 ? .83 : 1,-1,palm[i])
     })
     for (const web of webs) {
       p.fromBufferAttribute(position,web[0])
@@ -188,29 +208,30 @@ function geometry() {
         color.setXYZ(index++,skin.r*.76,skin.g*.76,skin.b*.76)
       }
     }
-    digits.forEach(([x,y,length,radius,spread], i) => {
+    digits.forEach(([x,y,length,radius,spread,mcp,pip,dip,yaw,depth], i) => {
       const raised = i < counts[gesture]
-      const spreadAngle = raised ? (gesture==='two' ? [.22,-.15][i] : spread)*open : .015*(1-i)
+      const spreadAngle = raised ? (gesture==='two' ? [.22,-.15][i] : spread)*open : 0
       const bend = raised ? .44*(1-open)+.035+i*.015 + wave*(.08+i*.05) : 1
       const c = cos(spreadAngle), s = sin(spreadAngle)
-      u.set(c,-s,0)
-      p.set(x,y-length*.1,raised ? 0 : -2)
+      const inward = raised ? 0 : sin(yaw), forward = raised ? 1 : cos(yaw)
+      u.set(c*forward,-s,-inward)
+      p.set(x,y-length*.1,raised ? 0 : depth)
       let prev = -.1, angle = 0
       index = bases[i]+2*sides
       for (const [f,r,shade=1] of profile) {
-        const next = bend*(1.44*smoothstep(f,-.1,.13) + 1.65*smoothstep(f,.31,.65) + 1.13*smoothstep(f,.64,.88))
+        const next = bend*(mcp*smoothstep(f,-.1,.13) + pip*smoothstep(f,.31,.65) + dip*smoothstep(f,.64,.88))
         const mid = (angle+next)/2, step = (f-prev)*length
-        p.x += step*s*cos(mid)
+        p.x += step*(s*cos(mid)+inward*sin(mid))
         p.y += step*c*cos(mid)
-        p.z += step*sin(mid)
-        v.set(-s*sin(next),-c*sin(next),cos(next))
-        if (f>=.16) ring(radius*r*(raised ? 1 : 1.04),radius*r*.94,.65+.35*shade,f)
+        p.z += step*forward*sin(mid)
+        v.set(-s*sin(next)+inward*cos(next),-c*sin(next),forward*cos(next))
+        if (f>=.16) ring(radius*r,radius*r*.94,.65+.35*shade,f)
         prev = f
         angle = next
       }
     })
     // Oppose the thumb across the curled fingers, or extend it radially.
-    const thumb = up ? [[9,23,0],[27,31,6],[43,44,15],[65,51,21],[89,57,23]]
+    const thumb = up ? [[9,23,0],[27,31,6],[43,44,15],[65,54,19],[89,55,27]]
       : counts[gesture]===4 ? [[9,20,0],[21,38,6],[40,48,11],[53+4*open,65,15],[58+10*open,83,16]]
       : [[9,20,0],[22,34,8],[32,45,28],[21,53,47],[-5-4*counts[gesture],62,59-4*counts[gesture]]]
     const path = new THREE.CatmullRomCurve3(thumb.map(pt => new THREE.Vector3(...pt)))
@@ -224,8 +245,8 @@ function geometry() {
       // Transport the cross section through the bend toward the camera.
       u.addScaledVector(axis,-u.dot(axis)).normalize()
       v.crossVectors(u,axis)
-      const radius = r*(up ? 12 : 10.4)
-      ring(radius,radius,.65+.35*shade,f,counts[gesture]===4 ? -1 : 1)
+      const radius = (f<.58 ? .98-1.25*(f-.47) : r)*(up ? 12 : 10.4)
+      ring(radius,radius,f<.58 ? 1 : .65+.35*shade,f)
     }
     roots.forEach((root,digit) => {
       const base = bases[digit]
@@ -277,8 +298,11 @@ function geometry() {
       const visible = 1-Math.min(.66,.54*occlusion)
       color.setXYZ(i,color.getX(i)*visible,color.getY(i)*visible,color.getZ(i)*visible)
     }
-    position.needsUpdate = color.needsUpdate = true
+    position.needsUpdate = color.needsUpdate = pad.needsUpdate = true
   }
+  // Grain and palm lines follow material points rather than the varying pose.
+  pose('open_palm',1,0)
+  mesh.setAttribute('rest',position.clone())
   return {mesh, pose}
 }
 

@@ -45,6 +45,28 @@ test("Astra receives one original audio clip and ordered opt-in images, then del
   assert.doesNotMatch(request.mock.calls[1].arguments[1].body, /input_image|\/9j\/2Q==/);
 });
 
+test("a static camera frame is sent once, and only known nonnegative usage counts are logged", async t => {
+  const log = t.mock.method(console, "log", () => {});
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({
+    status: "completed", output: [call], usage: {
+      input_tokens: 1500, input_tokens_details: { cached_tokens: 1024, cache_write_tokens: 0 },
+      output_tokens: 70, output_tokens_details: { reasoning_tokens: 20 }, extra: "private",
+    },
+  }));
+  await understand({ ...turn, frames: Array(4).fill(turn.frames[0]) });
+  const content = JSON.parse(request.mock.calls[0].arguments[1].body).input.at(-1).content;
+  assert.deepEqual(content.slice(2).map(x => x.type), ["input_image", "input_text", "input_text", "input_text"]);
+  const [{ durationMs, ...fields }] = log.mock.calls[0].arguments;
+  assert.deepEqual(fields, { event: "astra.http", stage: "completed", status: 200,
+    inputTokens: 1500, cachedTokens: 1024, cacheWriteTokens: 0, outputTokens: 70, reasoningTokens: 20 });
+  request.mock.mockImplementation(async () => Response.json({
+    status: "completed", output: [call], usage: { input_tokens: "private", output_tokens: -1 },
+  }));
+  await understand(turn);
+  const [{ durationMs: ignored, ...safe }] = log.mock.calls[1].arguments;
+  assert.deepEqual(safe, { event: "astra.http", stage: "completed", status: 200 });
+});
+
 test("a hosted search that returns a final answer needs no second API call", async t => {
   const request = t.mock.method(globalThis, "fetch", async () => Response.json({ status: "completed", output: [
     { type: "web_search_call", status: "completed", action: { sources: [{ url: "https://example.com/" }] } },

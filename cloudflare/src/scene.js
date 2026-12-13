@@ -84,12 +84,16 @@ export async function createCamille(canvas) {
     const lid = eye * Math.max(-1,Math.min(1,(cy-y)/12))
     const travel = 18*Math.max(0,1-((x-cx)/46)**2-((y-cy+11)/21)**2)
       - 2*Math.max(0,1-((x-cx)/46)**2-((y-cy-17)/12)**2)
+    // Relax the lower lid beside the iris without enlarging the pupil.
+    const open = lid + .25*Math.min(0,travel)*smoothstep(Math.abs(x-cx),3,24)
     const brow = Math.max(0, 1 - ((x-cx)/92)**2 - ((y-cy+65)/30)**2) * smoothstep(cy-y,44,55)
     const corner = Math.max(0,1-((Math.abs(x-555)-96)/78)**2-((y-768)/74)**2)
+    const cheek = Math.max(0,1-((Math.abs(x-555)-138)/80)**2-((y-714)/67)**2)
+    const chin = .28*dy*smoothstep(y,815,880)
     const offset = i < 468*7 && y >= 700 ? packetSize : 0
     if (offset) packetSize += 3
     points.push({x:(x-width/2)*scale, y:(height/2-y)*scale, z, h:h/100, dx, dy, dz,
-      lip, offset, eye, lid, travel, brow, corner, cx:cx-width/2})
+      lip, offset, eye, lid, open, travel, brow, corner, cheek, chin, cx:cx-width/2})
     uv.push(x,y)
     articulation.push(x+dx,y+dy)
   }
@@ -107,7 +111,9 @@ export async function createCamille(canvas) {
   // follows the mandible. The lip aperture in the head mesh provides occlusion.
   const cavity = new THREE.PlaneGeometry(1,1,16,8)
   const inner = cavity.attributes.position
-  const mouth = new THREE.Mesh(cavity, new THREE.MeshBasicMaterial({map:expression,side:THREE.DoubleSide}))
+  const shade = new THREE.Float32BufferAttribute(new Float32Array(inner.count*3),3)
+  cavity.setAttribute('color',shade.setUsage(THREE.DynamicDrawUsage))
+  const mouth = new THREE.Mesh(cavity, new THREE.MeshBasicMaterial({map:expression,vertexColors:true,side:THREE.DoubleSide}))
   for (let i=0; i<inner.count; i++) {
     const col = i%17, row = Math.floor(i/17)
     const x = (col-8)*12
@@ -195,9 +201,9 @@ export async function createCamille(canvas) {
       posture.lerp(follow,settle)
       const shift = move*posture.x
       const rise = move*(posture.y-44*pitch+18*emphasis)
-      angle.set(move*(.012*sin(t*.83)+pitch+.012*emphasis+.015*glance)-.018*surprise,
+      angle.set(move*(.012*sin(t*.83)+pitch+.012*emphasis+.015*glance)-.018*surprise-.022*gasp,
         move*((1-.7*focus)*(.024*sin(t*.58)+.009*sin(1.21*t))-.014*emphasis+.025*glance),
-        move*(.016*sin(.67*t)-.012*attention+posture.z*(1-surprise))+.061*curious-.093*surprise)
+        move*(.016*sin(.67*t)-.012*attention+posture.z*(1-surprise))+.061*curious-.093*surprise-.047*gasp)
       rotation.setFromEuler(angle)
       const lean = move*(attention*18+focus*24-posture.y*1.45)+curious*34+surprise*40
       const gaze = move*glance*.06*(1-blink)
@@ -216,11 +222,11 @@ export async function createCamille(canvas) {
           z+h*(pt.z-z)+torso*lean)
       }
       for (let i=0;i<points.length;i++) {
-        const {x,y,z,h,dx,dy,dz,lip,offset:k,eye,lid,travel,brow,corner,cx} = points[i]
+        const {x,y,z,h,dx,dy,dz,lip,offset:k,eye,lid,open,travel,brow,corner,cheek,chin,cx} = points[i]
         const grin = smile*corner
         if (eye || travel) {
           const drop = travel*blink
-          pose(position,i,x+eye*gaze*(z+52),y+lid*(6*surprise-2*smile)*(1-blink)-drop,
+          pose(position,i,x+eye*gaze*(z+52),y+(6*open*surprise-2*lid*smile)*(1-blink)-drop,
             z-eye*gaze*(x-cx)+drop*.45*(1-blink),h)
         }
         else if (brow) pose(position,i,x,y+brow*(lift+(x<0 ? 12 : 4)*curious),z,h)
@@ -231,23 +237,26 @@ export async function createCamille(canvas) {
           const az = packed ? (gpu[k+2]-128)/2 : jaw*dz+28*round*lip
           // Purse toward the centre, rolling the upper lip over the incisors.
           const purse = gasp*(.44*lip+.09*corner)
-          const drop = 7*relaxed*corner+gasp*(11*corner+lip*(15-.25*Math.max(0,dy)))
-          pose(position,i,x+ax+Math.sign(x)*6*grin-(x+6)*purse,
+          const drop = 7*relaxed*corner+gasp*(11*corner+lip*(15-.25*Math.max(0,dy))+9*cheek+chin)
+          pose(position,i,x+ax+Math.sign(x)*(6*grin-5*gasp*cheek)-(x+6)*purse,
             y+ay+14*grin-drop,z+az-4*grin+28*purse,h)
         }
       }
       position.needsUpdate = true
       mouth.visible = jaw>.002
       if (mouth.visible) {
-        mouth.material.color.setScalar(1-.78*gasp)
         for (let i=0;i<inner.count;i++) {
           const x = (i%17-8)*12, row = Math.floor(i/17)
           const z = -9-.006*x*x-(row>3 ? 22 : 0)
+          // Rounded lips shade the recess, leaving light on the tongue tip.
+          const light = 1-gasp*(.62+.23*smoothstep(-z,12,50)-.38*smoothstep(row,4,7))
+          shade.setXYZ(i,light,light,light)
           // Extend the backing behind raised corners without moving the teeth.
           const y = 775-.08*x-jaw*11+(row-1)*10-Math.max(0,row-3)*(1-jaw)*4-(row===0 ? 22 : 0)
           pose(inner,i,(x-6)*(1-z/distance),(height/2-y)*(1-z/distance),z,1)
         }
         inner.needsUpdate = true
+        shade.needsUpdate = true
       }
       hand.update({cue,now,move,mode})
       renderer.render(scene,camera)

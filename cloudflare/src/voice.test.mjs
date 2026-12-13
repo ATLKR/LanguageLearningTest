@@ -75,6 +75,42 @@ test("GPT-Live receives only paced silence and Astra's readout, even when the mi
   assert.equal(events.filter(e => e.type === "error").length, 0);
 });
 
+test("GPT readout stays interruptible through leading silence and measures only the first voiced packet", async t => {
+  const log = t.mock.method(console, "log", () => {});
+  const { sent, events, emit, incoming } = service(t);
+  const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
+  incoming({ type: "session.started" });
+  voice.start();
+  const say = async () => {
+    voice.speech();
+    voice.audio(new ArrayBuffer(1280));
+    const turn = voice.pause();
+    t.mock.timers.tick(360);
+    await turn;
+    assert.match(sent.at(-1).content, /slowly.*<say>Très bien !<\/say>/);
+  };
+  const delta = data => incoming({ type: "session.output_audio.delta", delta: data });
+  const thinking = () => events.filter(e => e.type === "thinking").map(e => e.active);
+  const logs = () => log.mock.calls.map(c => c.arguments[0]).filter(e => e.event === "gpt.first_audio");
+  await say();
+  delta("AAA=");
+  assert.deepEqual(thinking(), [true]);
+  voice.interrupt();
+  delta("AP8=");
+  assert.deepEqual(thinking(), [true, false]);
+  assert.deepEqual(logs(), []);
+  assert.ok(!events.some(e => e.type === "audio" || e.type === "cue"));
+  await say();
+  t.mock.timers.tick(120);
+  delta("AAA=");
+  t.mock.timers.tick(80);
+  delta("AP8=");
+  delta("AP8=");
+  assert.deepEqual(thinking(), [true, false, true, false]);
+  assert.deepEqual(logs(), [{ event: "gpt.first_audio", pauseToAudioMs: 560, readToAudioMs: 200 }]);
+  voice.close();
+});
+
 test("an established Gemini connection survives handshake and former lesson timers", async t => {
   const { connect, incoming, emit, socket } = service(t);
   t.mock.method(AbortSignal, "timeout", ms => {
@@ -239,10 +275,11 @@ test("Astra uses recent camera frames and text history, while muting and camera 
   incoming({ type: "session.started" });
   voice.start();
   const jpeg = btoa("\xff\xd8\xff\xd9");
+  const second = btoa("\xff\xd8\xff\x00\xff\xd9");
   voice.camera(true);
   for (let i = 0; i < 5; i++) {
     t.mock.timers.tick(1050);
-    voice.video(jpeg);
+    voice.video(i === 3 ? second : jpeg);
   }
   const say = () => {
     voice.speech();
@@ -252,7 +289,9 @@ test("Astra uses recent camera frames and text history, while muting and camera 
   };
   await say();
   const images = req => req.input.at(-1).content.filter(c => c.type === "input_image");
-  assert.equal(images(requests[0]).length, 4);
+  assert.deepEqual(images(requests[0]).map(x => x.image_url.split(",")[1]), [jpeg, second, jpeg]);
+  assert.deepEqual(requests[0].input.at(-1).content.slice(2).map(x => x.type),
+    ["input_image", "input_text", "input_image", "input_image"]);
   assert.ok(events.some(e => e.type === "mode" && e.mode === "calm"));
   assert.ok(events.some(e => e.role === "user" && e.text === "Merci"));
   incoming({ type: "session.output_audio.delta", delta: "AP8=" });

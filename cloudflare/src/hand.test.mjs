@@ -86,7 +86,7 @@ test('the palm and all five digits form one closed, consistently wound skin', ()
   hand.dispose()
 })
 
-test('the four curled fingers stack below a raised thumb', () => {
+test('the four curled fingers converge and stack below a raised thumb', () => {
   const scene = new THREE.Scene(), hand = createHand(scene)
   hand.update({cue:{gesture:'thumbs_up',at:0},now:1000,move:0})
   scene.updateMatrixWorld()
@@ -101,5 +101,35 @@ test('the four curled fingers stack below a raised thumb', () => {
   assert.equal(heights.length,5)
   assert.ok(heights[4]>heights[0]+130)
   for (let i=1;i<4;i++) assert.ok(heights[i-1]>heights[i]+35)
+  const span = f => {
+    const centers = []
+    for (let i=0; i<pad.count; i++) if (Math.abs(pad.getY(i)-f)<.001 && !pad.getW(i)) {
+      if (Math.abs(pad.getY(i-1)-f)>.001) centers.push([])
+      centers.at(-1).push(position.getX(i))
+    }
+    const mean = points => points.reduce((a,b)=>a+b,0)/points.length
+    return mean(centers[0])-mean(centers[3])
+  }
+  assert.ok(span(.47)<span(.16)-4,'knuckles converge as the fingers curl')
+  hand.dispose()
+})
+
+test('the thumbnail faces out when opposed and the skin coordinates stay anchored', () => {
+  const scene = new THREE.Scene(), hand = createHand(scene)
+  let initial
+  for (const gesture of ['open_palm','thumbs_up','two','wave']) {
+    hand.update({cue:{gesture,at:0},now:1000,move:1})
+    const mesh = scene.children[0]
+    const {pad,normal,rest} = mesh.geometry.attributes
+    initial ??= rest.array.slice()
+    assert.deepEqual(rest.array,initial)
+    let nail
+    for (let i=0; i<pad.count; i++) {
+      if (pad.getW(i)===1 && Math.abs(pad.getY(i)-.88)<.01 && pad.getZ(i)<-.99)
+        nail = new THREE.Vector3().fromBufferAttribute(normal,i).applyQuaternion(mesh.quaternion)
+    }
+    const opposed = gesture==='thumbs_up' || gesture==='two'
+    assert.ok(opposed ? nail.z>.8 : nail.z<-.8,gesture)
+  }
   hand.dispose()
 })

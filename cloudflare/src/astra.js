@@ -48,7 +48,10 @@ export async function understand({ key, instructions, history, audio, frames, mo
       { role: "user", content: [
         { type: "input_text", text: "Current mode: " + mode },
         { type: "input_audio", audio_url: "data:audio/pcm;base64," + audio, format: { type: "audio/pcm", sample_rate: 16000 } },
-        ...frames.map(jpeg => ({ type: "input_image", detail: "low", image_url: "data:image/jpeg;base64," + jpeg })),
+        // Keep the sequence and its pauses, including a return to an earlier image.
+        ...frames.map((jpeg, i) => jpeg === frames[i - 1]
+          ? { type: "input_text", text: "Camera frame unchanged." }
+          : { type: "input_image", detail: "low", image_url: "data:image/jpeg;base64," + jpeg }),
       ] },
     ],
   };
@@ -61,7 +64,14 @@ export async function understand({ key, instructions, history, audio, frames, mo
     ].includes(value));
     const param = ["input", "model", "tools", "tool_choice", "parallel_tool_calls", "reasoning",
       "include", "prompt_cache_options", "prompt_cache_breakpoint"].includes(error?.param) && error.param;
+    const usage = stage === "completed" ? body.usage : undefined;
+    const counts = {
+      inputTokens: usage?.input_tokens, cachedTokens: usage?.input_tokens_details?.cached_tokens,
+      cacheWriteTokens: usage?.input_tokens_details?.cache_write_tokens,
+      outputTokens: usage?.output_tokens, reasoningTokens: usage?.output_tokens_details?.reasoning_tokens,
+    };
     console.log({ event: "astra.http", stage, status: res?.status || 0, durationMs: Date.now() - started,
+      ...Object.fromEntries(Object.entries(counts).filter(([, n]) => Number.isSafeInteger(n) && n >= 0)),
       ...(code && { code }), ...(param && { param }) });
   }
   try {

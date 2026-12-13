@@ -10,6 +10,7 @@ const mock = `
     render(scene) {
       globalThis.face = scene.children[0].geometry.attributes.position
       globalThis.arch = scene.children[1].geometry.attributes.position
+      globalThis.shade = scene.children[1].geometry.attributes.color
       globalThis.handVisible = !!scene.children[2]?.visible
     }
   }`
@@ -57,6 +58,8 @@ const surprise = await pose(cue('surprised'), false, 400)
 assert.ok(surprise[1]>before[1] && surprise[5]>before[5] && surprise[6]>before[6])
 // At peak, the upper lip covers the arch and the aperture rounds out.
 assert.ok(face.getY(13)<arch.getY(42) && face.getX(415)-face.getX(191)<3*surprise[6])
+// The arch and tongue catch more light than the recess between them.
+assert.ok(shade.getX(42)>shade.getX(76) && shade.getX(110)>shade.getX(76))
 assert.deepEqual(await pose(cue('surprised'), true), await pose({}, true))
 assert.ok((await pose(cue('smile')))[4] > rest[4])
 // A neutral CUDA packet still permits expression at the corners of the lips.
@@ -78,6 +81,7 @@ assert.equal(scene.update({...voice,pose:gpu.subarray(1)}), false)
 // A raised, open corner must still have a recessed surface behind it.
 await pose({speaking:true,volume:.3,...cue('smile')})
 assert.ok(arch.getY(15) > face.getY(415) && arch.getZ(15) < face.getZ(415))
+assert.ok(shade.array.every(value => value===1))
 assert.ok((await pose(cue('nod'), false, 160))[3] < (await pose({}, false, 160))[3])
 assert.deepEqual(await pose(cue('curious'), true), await pose({}, true))
 await pose({cue:{expression:'smile',gesture:'wave',at:0}})
