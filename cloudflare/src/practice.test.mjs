@@ -351,6 +351,8 @@ for (let i=0; i<24; i++) mic(0);
 assert.equal(ws.last.type, "pause");
 ws.emit("thinking", {active:true});
 assert.equal(ui.cut.hidden, false);
+assert.equal(ui.cutLabel.textContent, "답변 취소");
+assert.match(ui.status.textContent, /답변 준비 중/);
 const reaction = {expression:"sympathetic", gesture:"none"};
 ws.emit("cue", reaction);
 frame();
@@ -362,6 +364,7 @@ ws.emit("cue",reaction);
 frame();
 assert.equal(cue,null);
 ws.emit("thinking",{active:false});
+assert.equal(ui.cutLabel.textContent, "말 끊기");
 for (let i=0; i<24; i++) mic(0);
 ws.emit("thinking",{active:true});
 ui.cut.onclick();
@@ -465,6 +468,9 @@ browser.AudioContext = class extends AudioContext {
 const old = ws;
 await vm.runInContext("loadOptions()", browser);
 assert.equal(ws, old);
+assert.equal(ui.gpu.checked, true);
+assert.equal(ui.gpu.disabled, false);
+assert.equal(ui.begin.disabled, true);
 visible(true);
 assert.equal(ws.url.searchParams.get("room"), room);
 assert.equal(ws.url.searchParams.get("resume"), "1");
@@ -492,7 +498,39 @@ assert.equal(ws.url.searchParams.get("room"), room);
 ui.finish.onclick();
 assert.equal(ws.sent.at(-1), "stop");
 
+// A restored GPU choice must never start a basic call without an explicit opt-out.
+const ended = ws;
+ui.balance.checked = true;
+ui.setup.onchange();
+await ui.begin.onclick();
+assert.equal(ws, ended);
+assert.match(ui.gpuNote.textContent, /정밀 립싱크를 꺼/);
+ui.gpu.checked = false;
+ui.setup.onchange();
+assert.equal(ui.begin.disabled, false);
+assert.equal(ui.gpu.disabled, true);
+
+// A missing saved provider cannot fall through to a different available model.
+storage.set("camille.room", JSON.stringify({room, provider:"gemini"}));
+await vm.runInContext("loadOptions()", browser);
+assert.match(ui.status.textContent, /Gemini.*새로고침/);
+assert.equal(ui.finishSaved.hidden, false);
+assert.equal(ui.diagnostics.hidden, false);
+assert.equal(ui.begin.disabled, true);
+visible(false); visible(true); events.pageshow();
+assert.equal(ws, ended);
+assert.equal(storage.size, 1);
+let stoppedRoom;
+browser.fetch = async (url, options) => { stoppedRoom = [url,options.method]; return {ok:true}; };
+ui.finishSaved.onclick();
+assert.deepEqual(stoppedRoom, ["/api/live/stop?room=" + room, "POST"]);
+assert.equal(storage.size, 0);
+assert.equal(ui.finishSaved.hidden, true);
+assert.equal(ui.begin.disabled, false);
+
 // A superseded mobile tab must not compete with the new tab or send a stop.
+browser.fetch = async () => ({ok:true, json:async () => ({owner:true, openai:true, colab:true, linked:true})});
+await vm.runInContext("loadOptions()", browser);
 browser.fetch = async (url, options) => { requests.push([url, options]); return {status:410, ok:false}; };
 ui.gpu.checked = ui.balance.checked = true;
 ui.setup.onchange();
@@ -679,9 +717,22 @@ browser.setInterval = (cb, ms) => { if (ms === 40) packet = cb; return 1; };
 browser.setTimeout = (cb, ms) => { if (ms === 45000) limit = cb; return 1; };
 canvas.getContext = () => ({fillRect:noop, arc:noop, fill:noop});
 const previousSocket = ws;
-provider.disabled = false;
-ui.gpu.disabled = false;
 ui.gpu.checked = true;
+ui.balance.checked = true;
+// Restoring a checked but unavailable input may not fire a change event.
+for (const option of [provider, ui.gpu]) {
+  select();
+  assert.equal(ui.begin.disabled, false);
+  assert.equal(ui.check.disabled, false);
+  option.disabled = true;
+  await ui.begin.onclick();
+  assert.equal(ws, previousSocket);
+  assert.equal(ui.begin.disabled, true);
+  assert.equal(ui.check.disabled, true);
+  await ui.check.onclick();
+  assert.equal(ws, previousSocket);
+  option.disabled = false;
+}
 ui.balance.checked = false;
 select();
 await ui.check.onclick();
@@ -959,6 +1010,49 @@ assert.match(ui.qualityResult.textContent,/고유 프레임 2.*수신 46.*지연
   ws.emit("interrupt");
   assert.equal(wake,undefined);
   ui.finish.onclick();
+  // No rAF during the pre-voice reaction. A quiet packet cannot end the
+  // hold. The first voiced buffer shortens it once, even after a gap.
+  const clock = browser.performance;
+  let ms = 0;
+  browser.performance = {now:() => ms};
+  for (const lead of [848,1601,null]) {
+    provider.value = lead===848 ? "gemini" : "openai";
+    ms=0;
+    ui.balance.checked=true;
+    ui.setup.onchange();
+    await ui.begin.onclick();
+    ws.emit("ready",{gpu:true,rate:16000});
+    if (provider.value==="openai") ws.emit("thinking",{active:true});
+    ws.emit("cue",{expression:"smile",gesture:"none"});
+    const advance = t => { ms=t; ctx.currentTime=t/1000; fire(); };
+    advance(100);
+    const signal=primed.at(-1).cue;
+    assert.equal(signal.at,0);
+    assert.equal(signal.until,2200);
+    if (lead===null) {
+      advance(1700);
+      assert.equal(primed.at(-1).cue,signal);
+      advance(2860);
+      assert.equal(typeof wake,"function");
+      advance(3240);
+      assert.equal(wake,undefined);
+    } else {
+      advance(lead-120);
+      ws.emit("audio",{data:btoa("\0".repeat(3840))});
+      assert.equal(signal.until,2200);
+      advance(lead);
+      ws.emit("audio",{data:btoa("\xff\x7f".repeat(1600))});
+      assert.ok(Math.abs(signal.until-(lead+220+320))<1);
+      advance(lead+260);
+      assert.equal(primed.at(-1).cue,signal);
+      for (const source of played.slice(-2)) source.onended();
+      assert.equal(typeof wake,"function");
+      ws.emit("interrupt");
+      assert.equal(wake,undefined);
+    }
+    ui.finish.onclick();
+  }
+  browser.performance=clock;
   // Basic (non-GPU) speech needs the same fallback when rAF stalls.
   ui.gpu.checked=false;
   let basicDraws=0;

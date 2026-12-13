@@ -198,6 +198,22 @@ for (const [at,lead] of [[400,0],[400,650],[1120,1084]]) {
   assert.deepEqual(await reaction('unknown'),plain)
 }
 for (const name of ['amused','sympathetic']) assert.deepEqual(await pose(cue(name),true),await pose({},true))
+// Late first syllables retain a softer contour, without restarting the
+// amused eye squeeze or changing the speech-driven lip opening.
+for (const lead of [848+220,1601+60,1601+220]) {
+  const frame = ms => ms>=lead ? {speaking:true,volume:.4,pose:packet(.6,.05)} : {}
+  const at = Math.ceil((lead+160)/40)*40
+  const plain = await pose(frame,false,at)
+  const held = expression => pose(ms => ({...frame(ms),cue:{expression,gesture:'none',at:0,until:lead+320}}),false,at)
+  const warm = await held('smile'), amused = await held('amused'), soft = await held('sympathetic')
+  assert.ok(warm[4]>plain[4]+5 && soft[4]<plain[4]-3 && soft[1]>plain[1]+3)
+  assert.deepEqual(amused,warm)
+  assert.ok(Math.abs(plain[6]-soft[6])<1 && Math.abs(plain[6]-warm[6])<1)
+}
+const waiting = {cue:{expression:'smile',gesture:'none',at:0,until:2200}}
+assert.ok((await pose(waiting,false,2000))[4] > (await pose({},false,2000))[4]+5)
+assert.ok(Math.abs((await pose(waiting,false,3200))[4]-(await pose({},false,3200))[4])<1)
+assert.deepEqual(await pose(waiting,true,1800),await pose({},true,1800))
 const rounded = {speaking:true,pose:packet(.35,.8)}
 await pose({})
 assert.ok(material.neutral.value>.95)

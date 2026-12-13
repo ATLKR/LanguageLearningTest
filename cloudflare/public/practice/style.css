@@ -220,6 +220,11 @@ summary, .logout { padding-block: 9px }
   button:enabled:hover, .options label:not(:has(input:disabled)):hover, #login:hover { box-shadow: 0 0 0 3px #17534b20 }
   .primary:enabled:hover, #login:hover { background: #0d443e }
 }
+@media (max-width: 349px) {
+  header, #clock { gap: 4px }
+  h1 { font-size: 1.6rem }
+  h1, #clock { white-space: nowrap }
+}
 @media (max-width: 379px) {
   #lessonMode { font-size: .75rem; padding: 4px 7px }
   .actions button { font-size: .83rem; padding-inline: 2px }

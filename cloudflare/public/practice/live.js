@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id)
 const status = text => { $('status').textContent = text }
 const choice = () => document.querySelector('input[name=model]:checked')
-let active, parked, scene, preview, speed = 1
+let active, parked, scene, preview, speed = 1, gpuReady = false
 const roomKey = 'camille.room'
 
 function fallback() {
@@ -24,16 +24,25 @@ if (window.WebGLRenderingContext) {
 }
 
 function update() {
+  const model = choice()
   const wantsGPU = $('gpu').checked
-  $('credits').hidden = !wantsGPU
+  // A restored switch may be on after the Google grant expires. Allow only turning it off.
+  if (!gpuReady) {
+    $('gpu').disabled = !wantsGPU
+    $('gpuNote').textContent = ($('link').hidden ? 'Colab을 사용할 수 없어요.' : '정밀 립싱크는 Google 연결이 필요해요.') +
+      (wantsGPU ? ' 기본 수업을 시작하려면 정밀 립싱크를 꺼 주세요.' : '')
+  }
+  $('credits').hidden = !wantsGPU || !gpuReady
   $('gpuNote').hidden = !wantsGPU && !$('gpu').disabled
-  $('begin').disabled = !choice() || (wantsGPU && !$('balance').checked)
-  $('check').disabled = $('begin').disabled || choice()?.disabled || (wantsGPU && $('gpu').disabled) || !$('sample').files?.[0]
-  $('check').textContent = (choice()?.value === 'openai' ? 'Astra + GPT-Live' : 'Gemini 4 Live') +
+  $('finishSaved').hidden = !parked?.unavailable
+  $('begin').disabled = !!parked?.unavailable || !model || model.disabled ||
+    (wantsGPU && (!gpuReady || $('gpu').disabled || !$('balance').checked))
+  $('check').disabled = $('begin').disabled || !$('sample').files?.[0]
+  $('check').textContent = (model?.value === 'openai' ? 'Astra + GPT-Live' : 'Gemini 4 Live') +
     (wantsGPU ? ' + GPU' : '') + ' 점검 시작 (유료)'
   $('begin').textContent = wantsGPU ? 'GPU 켜고 수업 시작' : '수업 시작'
-  $('cost').textContent = (choice()?.value === 'openai'
-    ? 'Astra가 발화 후 음성·영상을 분석하고 GPT-Live가 답해요. 두 모델과 검색은 별도 과금돼요.'
+  $('cost').textContent = (model?.value === 'openai'
+    ? '말을 마치면 Astra가 음성·영상을 분석한 뒤 GPT-Live가 답변을 읽어요. 두 모델과 검색은 별도 과금돼요.'
     : 'Gemini 4 Live로 수업해요. 음성·영상과 검색은 사용량에 따라 과금돼요.') + (wantsGPU
       ? ' 다른 앱으로 전환해도 GPU 준비와 단위 사용은 계속돼요. 10분 안에 돌아오면 같은 수업에 다시 연결돼요.'
       : ' 화면을 벗어나면 통화가 끝나요.')
@@ -74,20 +83,23 @@ async function loadOptions() {
     $('link').hidden = !options.colab || options.linked
     $('renew').hidden = !options.linked
     $('googleNotice').hidden = $('link').hidden
-    $('gpu').disabled = !options.colab || !options.linked
-    $('gpuNote').textContent = !options.colab ? '기본 대화에는 Colab이 필요 없어요.'
-      : !options.linked ? '기본 대화는 바로 시작할 수 있어요. 정밀 립싱크는 Google 연결이 필요해요.'
-      : (options.renewable ? '' : '장시간 사용하려면 아래에서 Google 연결을 갱신하세요. ') +
-        'Colab 컴퓨팅 단위를 사용하고 응답 음성을 Colab으로 보내요.'
-    update()
-    status(choice() ? '' : '연결된 대화 모델이 없어요.')
+    gpuReady = options.colab === true && options.linked === true
+    $('gpu').disabled = !gpuReady
+    $('gpuNote').textContent = (options.renewable ? '' : '장시간 사용하려면 아래에서 Google 연결을 갱신하세요. ') +
+      'Colab 컴퓨팅 단위를 사용하고 응답 음성을 Colab으로 보내요.'
     try {
       const saved = JSON.parse(sessionStorage.getItem(roomKey))
       if (['openai','gemini'].includes(saved?.provider) && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(saved.room)) {
-        parked = {provider:saved.provider, room:saved.room, silent:true}
-        resume()
+        parked = {provider:saved.provider, room:saved.room, silent:true, unavailable:options[saved.provider] !== true}
       }
     } catch { /* Tab storage is optional. */ }
+    update()
+    if (parked?.unavailable) {
+      const name = parked.provider === 'openai' ? 'OpenAI' : 'Gemini'
+      return status('이전 수업의 ' + name + ' API 키가 없어요. 키 설정 후 새로고침하거나 이전 수업을 종료하세요.')
+    }
+    status(choice() ? '' : '연결된 대화 모델이 없어요.')
+    resume()
   } catch {
     status('설정을 불러오지 못했어요. 로그인 상태를 확인하고 새로고침하세요.')
   }
@@ -277,7 +289,7 @@ function detach(retry = false) {
 }
 
 function resume() {
-  if (!parked || document.hidden) return
+  if (!parked || parked.unavailable || document.hidden) return
   const saved = parked
   parked = null
   clearTimeout(saved.retry)
@@ -293,7 +305,7 @@ function leave() {
 window.addEventListener('pagehide', leave)
 window.addEventListener('pageshow', resume)
 document.addEventListener('visibilitychange', () => document.hidden ? leave() : resume())
-$('finish').onclick = () => stop(active?.check ? '점검을 중지했어요.' : '연습을 마쳤어요.')
+$('finishSaved').onclick = $('finish').onclick = () => stop(active?.check ? '점검을 중지했어요.' : '연습을 마쳤어요.')
 $('logout').onclick = () => stop('연습을 마쳤어요.')
 
 function clock(seconds) {
@@ -311,6 +323,7 @@ function controls(s) {
     return
   }
   $('cut').hidden = !playing && !s.thinking && !s.turn
+  $('cutLabel').textContent = s.thinking ? '답변 취소' : '말 끊기'
   $('talk').disabled = !s.rate || s.asking
   $('camera').disabled = !s.rate
   $('talk').textContent = s.muted ? '마이크 켜기' : '음소거'
@@ -321,7 +334,8 @@ function controls(s) {
     $('talk').textContent = '소리 켜기'
     return status('소리 켜기를 눌러 대화를 이어가세요.')
   }
-  if (s.rate) status(s.asking ? '마이크 권한 확인 중' : s.thinking ? 'Camille이 답을 준비하고 있어요.' : s.muted ? '마이크 꺼짐' :
+  if (s.rate) status(s.asking ? '마이크 권한 확인 중' :
+    s.thinking ? (s.muted ? '답변 준비 중 · 마이크 꺼짐' : '답변 준비 중 · 다시 말하면 지금 답변은 취소돼요.') : s.muted ? '마이크 꺼짐' :
     playing ? '언제든 말을 걸어도 돼요.' : '마이크 켜짐 · 바로 말해 보세요.')
 }
 
@@ -707,7 +721,8 @@ function watchVideo(s, start, motion) {
   let lastWake
   function wake() {
     if (active !== s || s.replay || document.hidden || (!s.gpu && !scene)) return
-    if (!s.sources.size && (!s.cue || performance.now() - s.cue.at >= 1200)) return
+    // Give the slowest facial release (4/s) four time constants to settle.
+    if (!s.sources.size && (!s.cue || performance.now() >= (s.cue.until ? s.cue.until+1000 : s.cue.at+1200))) return
     if (soundBlocked(s)) {
       s.resumeVideo = wake
       lastWake = undefined
@@ -813,19 +828,21 @@ function play(s, buf, id, arrival) {
     if (s.check) s.check.frames.last = start
     if (s.gpu || motion) watchVideo(s, start, motion)
   }
-  const reply = s.check?.lastVoice != null && s.silence > 0
-  if (reply) {
-    const q = s.check
-    if (!q.first) {
-      // Match the Worker's voiced PCM threshold. A suspended audio clock
-      // cannot measure elapsed time, only the lead to the scheduled sample.
-      const at = performance.now()
-      const onset = buf.getChannelData(0).findIndex(sample => Math.abs(sample) > 140 / 32768)
-      if (onset >= 0) q.first = {
-        arrival, scheduled:at + (start - now + onset / (s.rate * speed)) * 1000,
-        drift:Math.round(at - q.lastVoice - (now - q.audioAt) * 1000)
-      }
+  const q = s.check?.lastVoice != null && s.silence > 0 ? s.check : null
+  const cue = !s.replay && s.cue
+  const at = performance.now()
+  if ((q && !q.first) || cue?.until > at) {
+    // Match the Worker's voiced PCM threshold. The scheduled sample includes
+    // the playback buffer and any leading silence, even on a slow audio clock.
+    const onset = buf.getChannelData(0).findIndex(sample => Math.abs(sample) > 140 / 32768)
+    if (onset >= 0) {
+      const scheduled = at + (start - now + onset / (s.rate * speed)) * 1000
+      if (q && !q.first) q.first = {arrival, scheduled, drift:Math.round(at - q.lastVoice - (now - q.audioAt) * 1000)}
+      // Only shorten the tail. Never restart the expression or the hand.
+      if (cue?.until) cue.until = Math.max(cue.at+1200, Math.min(cue.until, scheduled+320))
     }
+  }
+  if (q) {
     // Preserve scheduling order. Only publish after all sources have ended.
     q.samples += buf.length
     if (q.samples <= s.rate * 10) q.reply.push(buf)
@@ -841,9 +858,10 @@ function play(s, buf, id, arrival) {
   }
   src.onended = () => {
     if (active !== s || !s.sources.delete(src)) return
-    if (reply) s.check.played += buf.duration / speed
+    if (q) q.played += buf.duration / speed
     if (!s.sources.size) {
       clearVideo(s)
+      if (!s.replay && s.cue?.until + 1000 > performance.now()) watchVideo(s, s.ctx.currentTime, true)
       if (!s.turn) clearOverlap(s)
       s.replay = false
       controls(s)
@@ -852,7 +870,7 @@ function play(s, buf, id, arrival) {
   }
   if (s.gpu && id != null) s.anchors.set(id, start)
   src.start(start)
-  if (reply) s.check.clip?.include(src)
+  q?.clip?.include(src)
   s.sources.add(src)
   s.next = start + buf.duration / speed
 }
@@ -885,6 +903,9 @@ function receive(s, msg) {
         else {
           s.cue = {...cue, at:performance.now()}
           if (scene && !s.sources.size && !s.replay && !document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            // Cover a 1.6 s voice lead, 220 ms GPU buffer and first syllables.
+            if (!s.turn && cue.gesture === 'none' &&
+                ['smile','amused','sympathetic'].includes(cue.expression)) s.cue.until = s.cue.at + 2200
             if (s.check?.lastVoice != null && s.muted && s.silence > 0) s.check.clip?.include()
             watchVideo(s, now, true)
           }
@@ -1008,8 +1029,9 @@ function receive(s, msg) {
 }
 
 $('begin').onclick = async () => {
-  if (active || parked || !choice() || $('begin').disabled) return
-  return start()
+  if (active || parked) return
+  update()
+  if (!$('begin').disabled) return start()
 }
 
 // Validate locally before opening a paid connection. Only the PCM data chunk is sent.

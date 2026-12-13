@@ -247,13 +247,14 @@ export async function createCamille(canvas) {
       last = now
       move = reduced.matches ? 0 : damp(move,mode==='calm' ? .22 : 1,5,dt)
       const age = (now-cue?.at)/1000
-      const expression = age>=0 && age<1.2 ? cue.expression : 'neutral'
+      const expression = age>=0 && (age<1.2 || now<cue.until) ? cue.expression : 'neutral'
       // A single eye and cheek squeeze settles into a smile. Keep the jaw
       // free for speech even if the cue arrives well before the first word.
-      const strength = mode==='calm' ? Math.min(move,.22) : move
+      const settleFace = age>1.2 ? 1-.4*smoothstep(age,1.2,1.6) : 1
+      const strength = (mode==='calm' ? Math.min(move,.22) : move)*settleFace
       const amused = expression==='amused' && mode!=='calm'
         ? move*smoothstep(age,.06,.3)*(1-smoothstep(age,.42,.84)) : 0
-      const smiling = expression==='smile' ? move : expression==='amused' ? strength : 0
+      const smiling = expression==='smile' ? move*settleFace : expression==='amused' ? strength : 0
       smile = damp(smile,smiling,expression==='sympathetic' ? 16 : 6,dt)
       sympathy = damp(sympathy,expression==='sympathetic' ? strength : 0,expression==='sympathetic' ? 6 : 4,dt)
       surprise = damp(surprise,expression==='surprised' && age<.72 ? move : 0,10,dt)
