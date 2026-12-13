@@ -177,7 +177,8 @@ for (const mode of ["stop during creation", "stop during setup", "setup failure"
   });
 }
 
-for (const mode of ["resume", "detached ready", "renew detached", "expiry", "restart", "owner stop", "legacy"]) {
+for (const mode of ["resume", "detached ready", "renew detached", "expiry", "restart", "owner stop",
+  "undelivered response limit", "undelivered voice start", "legacy"]) {
   test("GPU phone transport: " + mode, async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const spec = { accelerator: "T4", variant: "VARIANT_GPU", shape: "SHAPE_STANDARD" };
@@ -235,6 +236,13 @@ for (const mode of ["resume", "detached ready", "renew detached", "expiry", "res
       second = (await fetch(resume)).webSocket;
       assert.deepEqual(second.sent.at(-1), first.sent.at(-1));
       first.push("stop");
+    } else if (mode === "undelivered voice start") {
+      const phone = (await fetch(resume)).webSocket;
+      const send = phone.send.bind(phone);
+      phone.send = value => {
+        if (lesson.session.phase() === "voice" && JSON.parse(value).type === "status") throw Error("offline");
+        send(value);
+      };
     }
     pending.resolve(json({ name: op, done: true, response: runtime }));
     await Promise.all(tasks);
@@ -243,11 +251,12 @@ for (const mode of ["resume", "detached ready", "renew detached", "expiry", "res
       assert.equal(state()[2], 10 * 60000 + 1);
       assert.equal(requests.includes("DELETE"), false);
     }
-    if (mode === "resume" || mode === "detached ready" || mode === "renew detached") {
+    if (mode === "resume" || mode === "detached ready" || mode === "renew detached" || mode === "undelivered voice start") {
       second ??= (await fetch(resume)).webSocket;
       await Promise.all(tasks);
       const ready = { type: "ready", rate: 24000, gpu: true };
       assert.deepEqual(second.sent.at(-1), ready);
+      assert.equal(second.sent.filter(event => event.type === "ready").length, 1);
       assert.equal(state()[2], 55 * 60000 + 1);
       const emit = lesson.env.emit;
       second.push("start");
@@ -274,6 +283,19 @@ for (const mode of ["resume", "detached ready", "renew detached", "expiry", "res
       emit({ type: "audio", data: "AP8=" });
       assert.equal(fourth.sent.at(-1).type, "audio");
       fourth.push("stop");
+    } else if (mode === "undelivered response limit") {
+      const phone = (await fetch(resume)).webSocket;
+      await Promise.all(tasks);
+      const emit = lesson.env.emit;
+      phone.push("start");
+      emit({ type: "audio", data: btoa("a".repeat(30 * 24000 * 2)) });
+      assert.equal(phone.sent.at(-1).type, "audio");
+      const send = t.mock.method(phone, "send", () => { throw Error("offline"); });
+      emit({ type: "audio", data: "AP8=" }); // One sample over the cap.
+      assert.equal((await fetch(resume)).status, 410);
+      emit({ type: "audio", data: "AP8=" });
+      assert.equal(lesson.env.emit, emit);
+      assert.deepEqual(send.mock.calls.map(call => JSON.parse(call.arguments[0]).type), ["error"]);
     } else if (mode === "owner stop") {
       assert.equal((await stop("other")).status, 410);
       assert.equal((await stop("owner")).status, 204);

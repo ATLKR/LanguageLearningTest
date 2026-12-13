@@ -77,7 +77,12 @@ export class Lesson {
     };
     const deliver = event => {
       if (!socket) return;
-      try { socket.send(JSON.stringify(event)); } catch { detach(); }
+      try { socket.send(JSON.stringify(event)); }
+      catch {
+        // A failed error notice must not let a reconnect start another paid voice session.
+        if (event.type === "error") return finish();
+        detach();
+      }
     };
     const send = event => {
       if (closed) return;
@@ -286,7 +291,7 @@ export class Lesson {
     };
 
     const startVoice = async () => {
-      const current = voice = {};
+      const current = {};
       const lost = () => {
         if (closed || current !== voice) return;
         if (socket || !room) return finish();
@@ -296,6 +301,8 @@ export class Lesson {
       };
       try {
         status("음성 모델 연결 중");
+        if (closed || !socket) return;
+        voice = current;
         current.cleanup = await talk(client, this.env, provider, holder, lost, continuous, send);
         if (closed || voice !== current) current.cleanup();
       } catch {
