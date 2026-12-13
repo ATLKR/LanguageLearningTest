@@ -1,3 +1,5 @@
+import { upgrade } from "./socket.js";
+
 // Only these fixed cells run on an app-owned runtime. Audio travels in metadata.
 const setup = String.raw`
 import hashlib, json, subprocess, sys, tempfile, venv
@@ -125,9 +127,7 @@ export async function openRenderer(connectionInfo, status) {
   const { id } = await created.json();
   if (typeof id !== "string" || !/^[\w-]{1,128}$/.test(id)) throw Error("Colab 커널 ID 오류");
   const session = crypto.randomUUID();
-  const upgraded = await fetch(api + "/" + id + "/channels?session_id=" + session, {
-    headers: { ...auth, Upgrade: "websocket" }, redirect: "manual", signal: AbortSignal.timeout(30000),
-  });
+  const upgraded = await upgrade(api + "/" + id + "/channels?session_id=" + session, auth, 30000);
   const ws = upgraded.webSocket;
   if (!ws || upgraded.status !== 101) throw Error("Colab 커널 연결 실패 (" + upgraded.status + ")");
   let pending, closed = false;
@@ -146,7 +146,7 @@ export async function openRenderer(connectionInfo, status) {
     }
     if (ws.readyState === 1) ws.close(1000);
   }
-  ws.addEventListener("close", () => close());
+  ws.addEventListener("close", e => close((pending?.label || "Colab") + " 연결 종료 (" + e.code + ")"));
   ws.addEventListener("error", () => close("Colab 통신 오류"));
   ws.addEventListener("message", ({ data }) => {
     if (!pending || typeof data !== "string") return;

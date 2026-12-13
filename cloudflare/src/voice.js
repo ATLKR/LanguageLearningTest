@@ -1,3 +1,5 @@
+import { upgrade } from "./socket.js";
+
 const INSTRUCTIONS = "Tu es Camille, partenaire de français niveau A1–A2. Attends que l’élève parle. " +
   "Écoute sans interrompre. Parle lentement en français, en une ou deux phrases simples. " +
   "Pose une seule question. N’utilise aucun outil et ne délègue rien.";
@@ -41,9 +43,7 @@ export async function openVoice(env, provider, emit) {
       return fail("Live 주소 설정을 확인하세요.");
     }
     const auth = gpt ? { Authorization: "Bearer " + key } : { "x-goog-api-key": key };
-    const res = await fetch(url.href, {
-      headers: { Upgrade: "websocket", ...auth }, redirect: "manual", signal: AbortSignal.timeout(12000),
-    });
+    const res = await upgrade(url.href, auth, 12000);
     if (res.status !== 101 || !res.webSocket) return fail(`음성 연결 실패 (HTTP ${res.status})`);
     socket = res.webSocket;
     socket.binaryType = "arraybuffer";

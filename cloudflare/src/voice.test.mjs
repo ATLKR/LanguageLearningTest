@@ -51,6 +51,20 @@ test("GPT-Live sends paced silence only while muted and groups speech by measure
   assert.equal(events.filter(e => e.type === "error").length, 0);
 });
 
+test("a successful upgrade stays open after the handshake timeout", async t => {
+  const { connect, incoming, emit } = service(t);
+  t.mock.method(AbortSignal, "timeout", ms => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  });
+  const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit);
+  incoming({ setupComplete: {} });
+  t.mock.timers.tick(31000);
+  assert.equal(connect.mock.calls[0].arguments[1].signal.aborted, false);
+  voice.close();
+});
+
 test("Gemini controls activity manually and delivers multi-part replies", async t => {
   const { connect, sent, events, incoming, emit } = service(t);
   const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit);
