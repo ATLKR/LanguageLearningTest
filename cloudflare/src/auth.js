@@ -25,7 +25,7 @@ export const SESSION_COOKIE = "__Host-camille_session";
 export const FLOW_COOKIE = "__Host-camille_flow";
 
 const FLOW_TTL_MS = 600_000;
-const TOKEN_MAX_LIFETIME = 900;
+const TOKEN_MAX_LIFETIME = 7 * 24 * 60 * 60;
 const SESSION_TTL_S = 60 * 60 * 12;
 
 const encoder = new TextEncoder();
@@ -146,10 +146,12 @@ async function verifyAccessToken(settings, token) {
   const { payload } = await jwtVerify(token, jwksCache.set, {
     issuer: settings.issuer,
     audience: settings.origin,
+    algorithms: ["RS256"],
+    maxTokenAge: 900,
   });
 
   const now = Math.floor(Date.now() / 1000);
-  if (payload.token_use !== "access") throw new Error("not an access token");
+  if (payload.token_use !== "access" || payload.client_id !== settings.clientId) throw new Error("wrong token");
   const iat = payload.iat;
   const exp = payload.exp;
   if (!Number.isSafeInteger(iat) || !Number.isSafeInteger(exp)) throw new Error("bad iat/exp");

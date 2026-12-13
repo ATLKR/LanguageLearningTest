@@ -32,9 +32,9 @@ export default {
     const session = await readSession(env, request);
     if (!session?.sub) return json({ error: "sign_in" }, 401);
     const owner = env.OWNER_SUB ? session.sub === env.OWNER_SUB :
-      !!env.GOOGLE_OWNER_EMAIL && session.emailVerified === true && session.email === env.GOOGLE_OWNER_EMAIL;
+      !!env.OWNER_EMAIL && session.emailVerified === true && session.email === env.OWNER_EMAIL;
     if (path === "/api/options" && !owner) {
-      return json({ owner, ownerConfigured: !!(env.OWNER_SUB || env.GOOGLE_OWNER_EMAIL), subject: session.sub });
+      return json({ owner, ownerConfigured: !!(env.OWNER_SUB || env.OWNER_EMAIL), subject: session.sub });
     }
     if (!owner) return json({ error: "owner_only" }, 403);
     const openai = !!env.OPENAI_API_KEY;
