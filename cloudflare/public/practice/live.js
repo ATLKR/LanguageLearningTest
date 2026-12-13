@@ -672,13 +672,18 @@ function clearVideo(s) {
   s.pose = null
 }
 
-// Chrome can throttle even a visible canvas to 1 Hz. If two pose intervals
-// pass without rAF, follow the audio clock until normal callbacks return.
-function watchVideo(s, start) {
-  s.lastRAF = s.ctx.currentTime
+// Chrome can throttle even a visible canvas to 1 Hz. Use the same watcher
+// for the brief gesture before a reply and the scheduled audio itself.
+function watchVideo(s, start, motion) {
+  clearTimeout(s.videoWake)
+  s.resumeVideo = null
+  const scheduled = s.ctx.currentTime
+  s.lastRAF ??= scheduled
+  s.rafUntil ??= scheduled + .08
   let lastWake
   function wake() {
-    if (active !== s || !s.sources.size || s.replay || document.hidden || (!s.gpu && !scene)) return
+    if (active !== s || s.replay || document.hidden || (!s.gpu && !scene)) return
+    if (!s.sources.size && (!s.cue || performance.now() - s.cue.at >= 1200)) return
     if (soundBlocked(s)) {
       s.resumeVideo = wake
       lastWake = undefined
@@ -687,23 +692,28 @@ function watchVideo(s, start) {
     s.resumeVideo = null
     const now = s.ctx.currentTime
     // The clock can stall before statechange, or drain before onended.
-    let wait = now === lastWake || now >= s.next ? .2 : s.lastRAF + .08 - now
+    let wait = now === lastWake || (s.sources.size && now >= s.next) ? .2 : s.rafUntil - now
     lastWake = now
     if (wait <= 0) {
-      if (now >= start) draw(s, true)
+      // Leave the last draw slot for the first synchronized mouth pose.
+      if (now >= start || (motion && start - now >= .024)) draw(s, true)
       wait = s.pose && !s.pose.counted ? .012 : Math.min(.04, (s.video[0]?.at ?? now + .04) - now)
     }
     s.videoWake = setTimeout(wake, Math.max(8, Math.ceil(wait * 1000)))
   }
-  s.videoWake = setTimeout(wake, Math.ceil((start - s.lastRAF) * 1000))
+  const first = Math.max(motion ? scheduled : start, s.rafUntil)
+  s.videoWake = setTimeout(wake, Math.max(8, Math.ceil((first - scheduled) * 1000)))
 }
 
 function animate() {
   requestAnimationFrame(animate)
   const s = active
-  if (s?.sources.size && !s.replay) {
-    s.lastRAF = s.ctx.currentTime
-    if (s.check) frameGap(s)
+  if (s?.ctx && !s.replay) {
+    const now = s.ctx.currentTime
+    // A lone rAF during a stall does not mean normal cadence has returned.
+    if (s.lastRAF == null || now - s.lastRAF < .08) s.rafUntil = now + .08
+    s.lastRAF = now
+    if (s.check && s.sources.size) frameGap(s)
   }
   draw(s, false)
 }
@@ -774,9 +784,10 @@ function play(s, buf, id, arrival) {
   src.connect(s.meter)
   const now = s.ctx.currentTime
   const start = Math.max(s.next, now + (s.sources.size ? .005 : (s.gpu && !s.replay ? .22 : .06)))
-  if (!s.replay && !s.sources.size && (s.gpu || (scene && !matchMedia('(prefers-reduced-motion: reduce)').matches))) {
+  if (!s.replay && !s.sources.size) {
+    const motion = scene && !matchMedia('(prefers-reduced-motion: reduce)').matches
     if (s.check) s.check.frames.last = start
-    watchVideo(s, start)
+    if (s.gpu || motion) watchVideo(s, start, motion)
   }
   const reply = s.check?.lastVoice != null && s.silence > 0
   if (reply) {
@@ -840,7 +851,13 @@ function receive(s, msg) {
         const cue = {expression:msg.expression, gesture:msg.gesture}
         if (msg.gesture && msg.gesture !== 'none') s.check?.gestures.add(msg.gesture)
         if (msg.withAudio && s.provider === 'openai') s.pendingCue = cue
-        else s.cue = {...cue, at:performance.now()}
+        else {
+          s.cue = {...cue, at:performance.now()}
+          if (scene && !s.sources.size && !s.replay && !document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            if (s.check?.lastVoice != null && s.muted && s.silence > 0) s.check.clip?.include()
+            watchVideo(s, now, true)
+          }
+        }
       }
       break
     case 'thinking':
@@ -1021,7 +1038,7 @@ function clearCheckResult() {
 $('saveReply').onclick = () => { $('saveReply').download = 'camille-reply-' + Date.now() + '.wav' }
 $('saveClip').onclick = () => { $('saveClip').download = 'camille-reply-' + Date.now() + '.webm' }
 
-// Prepare tracks before the reply, but start only for a scheduled tutor buffer.
+// Start on the first eligible tutor cue or a scheduled tutor buffer.
 // The camera and the prompt are never connected to either track.
 function prepareClip({check:q, ctx}) {
   if (!scene || !globalThis.MediaRecorder) return
@@ -1067,7 +1084,7 @@ function prepareClip({check:q, ctx}) {
       },
       include(source) {
         try {
-          source.connect(bus)
+          source?.connect(bus)
           if (this.started) return
           this.started = true
           recorder.start(500)

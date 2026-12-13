@@ -803,16 +803,19 @@ assert.match(ui.qualityResult.textContent,/고유 프레임 2.*수신 46.*지연
   ctx.currentTime += .041;
   wake();
   assert.equal(draws,2);
+  frame(); // One isolated callback should not suppress the watchdog.
+  ctx.currentTime += .04;
+  fire();
+  assert.equal(draws,3);
+  ctx.currentTime += .01;
   frame();
   ctx.currentTime += .04;
   wake();
-  assert.equal(draws,2); // rAF recovered, no racing timer draw.
-  frame();
-  assert.equal(draws,3);
+  assert.equal(draws,3); // rAF recovered, no racing timer draw.
   ws.emit("end");
   src.onended();
   assert.equal(wake,undefined);
-  assert.match(ui.qualityResult.textContent,/고유 프레임 3.*수신 4.*종료 1.*보조 렌더 2/s);
+  assert.match(ui.qualityResult.textContent,/고유 프레임 3.*수신 4.*종료 1.*보조 렌더 3/s);
   ui.balance.checked = true;
   ui.startMuted.checked = true;
   ui.setup.onchange();
@@ -846,6 +849,39 @@ assert.match(ui.qualityResult.textContent,/고유 프레임 2.*수신 46.*지연
   assert.equal(draws,4);
   ui.finish.onclick();
   visible(true);
+  // A real cue can arrive before PCM. Cover the movement during that wait
+  // and the GPU lead without consuming the first future mouth pose.
+  const media = browser.matchMedia;
+  const primed = [];
+  browser.submitPose = state => { primed.push(state); return !!state.pose; };
+  vm.runInContext("scene.update = submitPose",browser);
+  ui.balance.checked = true;
+  ui.setup.onchange();
+  await ui.begin.onclick();
+  ws.emit("ready",{gpu:true,rate:16000});
+  browser.matchMedia = () => ({matches:true});
+  ws.emit("cue",{gesture:"two"});
+  assert.equal(wake,undefined);
+  browser.matchMedia = media;
+  ws.emit("cue",{gesture:"two"});
+  ctx.currentTime=.08;
+  fire();
+  assert.equal(primed[0].cue.gesture,"two");
+  assert.equal(primed[0].speaking,false);
+  ctx.currentTime=.65;
+  ws.emit("audio",{...audio,id:3});
+  batch(3);
+  assert.ok(delay<80);
+  ctx.currentTime=.7;
+  fire();
+  assert.equal(primed.length,2);
+  assert.equal(primed[1].pose,undefined);
+  ctx.currentTime=played.at(-1).at;
+  fire();
+  assert.equal(primed[2].pose[0],98);
+  ws.emit("interrupt");
+  assert.equal(wake,undefined);
+  ui.finish.onclick();
   // Basic (non-GPU) speech needs the same fallback when rAF stalls.
   ui.gpu.checked=false;
   let basicDraws=0;
@@ -1026,6 +1062,26 @@ assert.doesNotMatch(ui.qualityResult.textContent,/재생 예약|제한 시간|�
   assert.equal(recordings.length,2);
   assert.equal(ui.saveClip.href,undefined);
   ui.finish.onclick();
+  // Opt-in synthetic clips include the gesture before the spoken answer.
+  // A cue alone, an interruption, or a failed turn never publishes a clip.
+  for (const event of ["audio","interrupt","error"]) {
+    select();
+    ui.makeClip.checked=true;
+    await ui.check.onclick();
+    ws.emit("ready",{gpu:false,rate:16000});
+    const r = recordings.at(-1);
+    ws.emit("cue",{gesture:"wave"});
+    assert.equal(r.state,"inactive");
+    for(let i=0;i<40;i++)packet();
+    ws.emit("cue",{gesture:"two"});
+    assert.equal(r.state,"recording");
+    ws.emit(event,audio);
+    if(event==="audio") finish();
+    r.flush();
+    assert.equal(r.state,"inactive");
+    assert.equal(!!ui.saveClip.href,event==="audio");
+    ui.finish.onclick();
+  }
   for (const cancel of [()=>ws.emit("interrupt"),()=>visible(false),()=>limit(),r=>r.onerror(),r=>r.ondataavailable({data:{size:9e6}})]) {
     const r=await probe();
     cancel(r);
