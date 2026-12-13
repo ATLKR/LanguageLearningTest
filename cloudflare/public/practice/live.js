@@ -134,6 +134,21 @@ $('talk').onclick = async () => {
     try {
       await s.ctx.resume()
       if (active !== s || s.phase !== 'starting') return
+      if (!s.stream) {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}
+        })
+        if (active !== s || s.phase !== 'starting') {
+          stream.getTracks().forEach(t => t.stop())
+          return
+        }
+        s.stream = stream
+        s.track = stream.getAudioTracks()[0]
+        s.track.onended = () => {
+          if (active === s) stop('마이크 연결이 끊겼어요.')
+        }
+        s.ctx.createMediaStreamSource(stream).connect(s.mic).connect(s.ctx.destination)
+      }
       s.chunks = []
       s.next = 0
       s.done = false
@@ -142,8 +157,9 @@ $('talk').onclick = async () => {
       s.track.enabled = true
       s.mic.port.postMessage('start')
       state(s, 'talk', '듣는 중 · 다 말하면 전송을 누르세요')
-    } catch {
-      if (active === s) stop('마이크를 시작할 수 없어요.')
+    } catch (error) {
+      if (active === s) stop(error.name === 'NotAllowedError'
+        ? '브라우저에서 마이크 사용을 허용해 주세요.' : '마이크를 시작할 수 없어요.')
     }
   }
 }
@@ -287,28 +303,14 @@ $('begin').onclick = async () => {
   $('setup').hidden = true
   $('privacy').hidden = true
   $('practice').hidden = false
-  state(s, 'opening', '마이크 권한 확인 중')
+  state(s, 'opening', '오디오 준비 중')
   try {
     s.ctx = new AudioContext()
     await s.ctx.resume()
     if (active !== s) return
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}
-    })
-    if (active !== s) {
-      stream.getTracks().forEach(t => t.stop())
-      return
-    }
-    s.stream = stream
-    s.track = stream.getAudioTracks()[0]
-    s.track.enabled = false
-    s.track.onended = () => {
-      if (active === s) stop('마이크 연결이 끊겼어요.')
-    }
     await s.ctx.audioWorklet.addModule('./mic.js')
     if (active !== s) return
     s.mic = new AudioWorkletNode(s.ctx, 'mic', {channelCount:1, channelCountMode:'explicit'})
-    s.ctx.createMediaStreamSource(stream).connect(s.mic).connect(s.ctx.destination)
     const url = new URL('/api/live', location.href)
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     url.searchParams.set('provider', choice().value)
@@ -333,9 +335,7 @@ $('begin').onclick = async () => {
     ws.onerror = ws.onclose = () => {
       if (active === s) stop('연결이 종료됐어요. 계정과 네트워크를 확인해 주세요.')
     }
-  } catch (error) {
-    if (active === s) stop(error.name === 'NotAllowedError'
-      ? '브라우저에서 마이크 사용을 허용해 주세요.'
-      : '마이크를 준비하지 못했어요. 최신 브라우저와 HTTPS 연결을 확인하세요.')
+  } catch {
+    if (active === s) stop('음성 연결을 준비하지 못했어요. 최신 브라우저와 HTTPS 연결을 확인하세요.')
   }
 }
