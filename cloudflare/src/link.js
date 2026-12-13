@@ -1,0 +1,138 @@
+import { base64url, EncryptJWT, jwtDecrypt } from "jose";
+
+const SCOPES = ["openid", "email", "https://www.googleapis.com/auth/colaboratory"];
+const FLOW = "__Host-camille_colab_flow";
+const LINK = "__Host-camille_colab";
+const digest = async text =>
+  new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+
+function key(env) {
+  if (!env.SESSION_SECRET) throw Error("세션 설정이 필요합니다.");
+  return digest("camille:colab:jwe:v1\0" + env.SESSION_SECRET);
+}
+
+// Separate audiences keep a cleanup receipt from being used as a login cookie.
+export async function seal(env, data, expiresMs, audience = "receipt") {
+  return new EncryptJWT({ data })
+    .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+    .setAudience(audience)
+    .setExpirationTime(Math.floor(expiresMs / 1000))
+    .encrypt(await key(env));
+}
+
+export async function unseal(env, value, audience = "receipt") {
+  if (!value) return null;
+  try {
+    const { payload } = await jwtDecrypt(value, await key(env), {
+      audience, requiredClaims: ["exp"],
+      keyManagementAlgorithms: ["dir"], contentEncryptionAlgorithms: ["A256GCM"],
+    });
+    return payload.data;
+  } catch {
+    return null;
+  }
+}
+
+function readCookie(request, name) {
+  return request.headers.get("cookie")?.split(/;\s*/)
+    .find(pair => pair.startsWith(name + "="))?.slice(name.length + 1);
+}
+
+function cookie(name, value, ttl) {
+  return name + "=" + value + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=" + ttl;
+}
+
+function approvedScopes(scope) {
+  if (typeof scope !== "string") return false;
+  const actual = new Set(scope.trim().split(/\s+/).map(value =>
+    value === "https://www.googleapis.com/auth/userinfo.email" || value === "userinfo.email" ? "email" : value));
+  return actual.size === SCOPES.length && SCOPES.every(value => actual.has(value));
+}
+
+export async function readLink(request, env, session) {
+  const data = await unseal(env, readCookie(request, LINK), LINK);
+  if (!session?.sub || data?.sub !== session.sub || data.expires <= Date.now() ||
+      !env.GOOGLE_OWNER_EMAIL || data.email !== env.GOOGLE_OWNER_EMAIL) return null;
+  return { token: data.token, expires: data.expires };
+}
+
+// The caller has already checked the SSO owner. No refresh token or server-side token cache.
+export async function googleLink(request, env, session) {
+  const url = new URL(request.url);
+  const headers = new Headers({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+  const fail = (status, text) => new Response(text, { status, headers });
+  const redirect = location => {
+    headers.set("Location", location);
+    return new Response(null, { status: 303, headers });
+  };
+  if (request.method !== "GET") return fail(405, "GET 요청이 필요합니다.");
+  if (!session?.sub || url.protocol !== "https:" || url.origin !== env.PUBLIC_ORIGIN) {
+    return fail(403, "로그인 주소를 확인하세요.");
+  }
+  const email = env.GOOGLE_OWNER_EMAIL;
+  if (!email || !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.SESSION_SECRET) {
+    return fail(503, "Google 연결 설정이 필요합니다.");
+  }
+  const client_id = env.GOOGLE_CLIENT_ID;
+  const redirect_uri = url.origin + "/colab/callback";
+  if (url.pathname === "/colab/login") {
+    const state = base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
+    const verifier = base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
+    const flow = await seal(env, { state, verifier, email, sub: session.sub }, Date.now() + 600000, FLOW);
+    headers.append("Set-Cookie", cookie(FLOW, flow, 600));
+    const params = new URLSearchParams({
+      client_id, redirect_uri, state, scope: SCOPES.join(" "), login_hint: email,
+      response_type: "code", access_type: "online",
+      code_challenge_method: "S256", code_challenge: base64url.encode(await digest(verifier)),
+    });
+    return redirect("https://accounts.google.com/o/oauth2/v2/auth?" + params);
+  }
+  if (url.pathname !== "/colab/callback") return fail(404, "잘못된 주소입니다.");
+
+  const flow = await unseal(env, readCookie(request, FLOW), FLOW);
+  headers.append("Set-Cookie", cookie(FLOW, "", 0));
+  const params = url.searchParams;
+  if (!flow || flow.email !== email || flow.sub !== session.sub || params.get("state") !== flow.state) {
+    return fail(400, "요청이 만료되었거나 로그인 정보가 다릅니다. 처음부터 다시 연결하세요.");
+  }
+  const code = params.get("code");
+  if (params.has("error") || !code) return fail(403, "Google 연결을 승인하지 않았습니다.");
+  let result;
+  try {
+    const response = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000),
+      body: new URLSearchParams({
+        client_id, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri, code,
+        grant_type: "authorization_code", code_verifier: flow.verifier,
+      }),
+    });
+    if (!response.ok) return fail(502, "Google 인증 실패 (" + response.status + ")");
+    result = await response.json();
+  } catch {
+    return fail(502, "Google 인증 응답을 확인할 수 없습니다.");
+  }
+  if (result?.error || result?.token_type !== "Bearer" || !approvedScopes(result.scope) ||
+      typeof result.access_token !== "string" || !result.access_token ||
+      !Number.isSafeInteger(result.expires_in) || result.expires_in < 1) {
+    return fail(502, "Google Colab 권한이나 인증 응답이 올바르지 않습니다.");
+  }
+  const ttl = Math.min(3600, result.expires_in);
+  const expires = Date.now() + ttl * 1000;
+  try {
+    const response = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+      headers: { Authorization: "Bearer " + result.access_token },
+      redirect: "manual", signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) return fail(502, "Google 계정 확인 실패 (" + response.status + ")");
+    const user = await response.json();
+    if (user?.error || user?.email_verified !== true || user.email !== email) {
+      return fail(403, "등록한 Google 계정으로만 연결할 수 있습니다.");
+    }
+  } catch {
+    return fail(502, "Google 계정 정보를 확인할 수 없습니다.");
+  }
+  const linked = await seal(env, { sub: session.sub, email, token: result.access_token, expires }, expires, LINK);
+  if (linked.length > 3900) return fail(502, "인증 응답이 브라우저 저장 한도를 넘었습니다.");
+  headers.append("Set-Cookie", cookie(LINK, linked, ttl));
+  return redirect("/");
+}

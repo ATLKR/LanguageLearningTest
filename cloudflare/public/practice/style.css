@@ -3,8 +3,8 @@
 [hidden]{display:none!important}
 body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,sans-serif;word-break:keep-all}
 main{width:min(92%,550px);margin:auto;padding:env(safe-area-inset-top) 0 max(16px,env(safe-area-inset-bottom))}
-header,.actions,.controls,.options,label,h1{display:flex;align-items:center;gap:10px}
-header{justify-content:space-between}
+header,.mode,.actions,.controls,.options,label,h1{display:flex;align-items:center;gap:10px}
+header,.mode{justify-content:space-between}
 header{border-bottom:1px solid var(--line);padding:14px 0}
 h1{font:italic 36px/1 var(--serif);letter-spacing:-1.6px;margin:0}
 svg,a{color:var(--teal)}
@@ -16,14 +16,16 @@ h2,#sound{font:normal clamp(36px,12vw,64px)/1.1 var(--serif);letter-spacing:-.05
 em{color:#b56543}
 .intro{margin:10px 0 30px;color:var(--muted)}
 fieldset{padding:0;border:0;margin:0}
-legend{font-weight:650;padding:0 0 10px}
+legend,.mode{font-weight:650;padding:0 0 10px}
 label,button,input{cursor:pointer}
 input{accent-color:var(--teal);margin:0;width:19px;height:19px;flex-shrink:0}
-.options label,.controls button,.actions button{min-height:48px}
+.options label,.controls button,.actions button,.mode label,#credits label{min-height:48px}
 .options label,.controls button,.actions button{justify-content:center;flex:1;border:1px solid var(--line);border-radius:12px}
 .options label:has(input:checked){color:var(--teal);border-color:var(--teal);background:#e4eee7}
+.mode{margin-top:20px;padding:10px 0 0;border-top:1px solid var(--line)}
 .note,small,#user{font-size:.88rem;font-weight:400;color:var(--muted);margin:8px 0}
 .note:empty{display:none}
+#gpuNote{margin-top:0}
 button{font:inherit;color:inherit;background:none;border:0;padding:4px}
 button:disabled,label:has(input:disabled){color:#66706d;cursor:default}
 button.main,.actions button.main{background:var(--teal);border:0;color:white;min-height:56px;font-size:1.1rem;font-weight:650;flex:3;border-radius:12px}
@@ -31,6 +33,7 @@ button.main:disabled{background:#d8dfdb;color:#4a5956}
 #begin{width:100%;margin:24px 0 6px}
 #status{text-align:center;color:var(--teal);font-weight:600;margin:14px 0;overflow-wrap:anywhere}
 #screen{height:clamp(130px,calc(100svh - 400px),56svh);display:grid;place-items:center;background:#e7eee7;overflow:hidden;margin:14px 0 0;border-radius:14px}
+#face{width:100%;height:100%;object-fit:contain;min-height:0}
 #screen{grid-template:100% / 100%}
 #subject{overflow-wrap:anywhere;user-select:all}
 summary{cursor:pointer;color:var(--teal)}

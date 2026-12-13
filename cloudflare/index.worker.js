@@ -1,4 +1,5 @@
 import { handleAuth, readSession } from "./src/auth.js";
+import { googleLink, readLink } from "./src/link.js";
 export { Lesson } from "./src/lesson.js";
 
 const json = (data, status = 200) => Response.json(data, {
@@ -16,6 +17,11 @@ export default {
     }
     if (path.startsWith("/auth/")) {
       const response = await handleAuth(request, env, url);
+      if (response && path === "/auth/logout") {
+        for (const name of ["__Host-camille_colab", "__Host-camille_colab_flow"]) {
+          response.headers.append("Set-Cookie", name + "=; Secure; HttpOnly; SameSite=Lax; Max-Age=0; Path=/");
+        }
+      }
       if (response) return response;
     }
     if (path === "/" || path === "/practice") return Response.redirect(url.origin + "/practice/", 302);
@@ -37,9 +43,14 @@ export default {
       return json({ owner, ownerConfigured: !!(env.OWNER_SUB || env.OWNER_EMAIL), subject: session.sub });
     }
     if (!owner) return json({ error: "owner_only" }, 403);
+    if (path.startsWith("/colab/")) return googleLink(request, env, session);
+
+    const colab = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_OWNER_EMAIL);
+    const link = colab && await readLink(request, env, session);
+    const linked = Boolean(link && link.expires > Date.now() + 20 * 60000);
     const openai = !!env.OPENAI_API_KEY;
     const gemini = !!env.GEMINI_API_KEY;
-    if (path === "/api/options") return json({ owner, openai, gemini, colab: false });
+    if (path === "/api/options") return json({ owner, openai, gemini, colab, linked });
     if (path !== "/api/live") return json({ error: "not_found" }, 404);
     if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return json({ error: "websocket_required" }, 426);
@@ -49,9 +60,10 @@ export default {
     if (!["gemini", "openai"].includes(provider) || !["0", "1"].includes(gpu)) {
       return json({ error: "invalid_options" }, 400);
     }
-    // The Colab API cannot restrict spending to plan-included units.
-    if (gpu === "1") return json({ error: "gpu_disabled" }, 403);
+    if (gpu === "1" && !linked) return json({ error: "link_colab" }, 403);
     if (!(provider === "openai" ? openai : gemini)) return json({ error: "provider_unavailable" }, 503);
-    return env.LESSON.getByName("owner").fetch(request);
+    const internal = new Request(request);
+    internal.headers.set("x-lesson-sub", session.sub);
+    return env.LESSON.getByName("owner").fetch(internal);
   },
 };

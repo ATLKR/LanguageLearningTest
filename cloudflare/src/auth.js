@@ -25,8 +25,7 @@ export const SESSION_COOKIE = "__Host-camille_session";
 export const FLOW_COOKIE = "__Host-camille_flow";
 
 const FLOW_TTL_MS = 600_000;
-const TOKEN_MAX_LIFETIME = 7 * 24 * 60 * 60;
-const SESSION_TTL_S = 60 * 60 * 12;
+const SESSION_TTL_S = 30 * 24 * 60 * 60;
 
 const encoder = new TextEncoder();
 
@@ -147,7 +146,6 @@ async function verifyAccessToken(settings, token) {
     issuer: settings.issuer,
     audience: settings.origin,
     algorithms: ["RS256"],
-    maxTokenAge: 900,
   });
 
   const now = Math.floor(Date.now() / 1000);
@@ -155,7 +153,7 @@ async function verifyAccessToken(settings, token) {
   const iat = payload.iat;
   const exp = payload.exp;
   if (!Number.isSafeInteger(iat) || !Number.isSafeInteger(exp)) throw new Error("bad iat/exp");
-  if (exp <= iat || exp - iat > TOKEN_MAX_LIFETIME || exp <= now) throw new Error("bad lifetime");
+  if (iat > now || exp <= now) throw new Error("bad lifetime");
 
   return {
     subject: String(payload.sub || ""),

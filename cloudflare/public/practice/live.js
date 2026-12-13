@@ -4,7 +4,10 @@ const choice = () => document.querySelector('input[name=model]:checked')
 let active, speed = 1
 
 function update() {
-  $('begin').disabled = !choice()
+  const wantsGPU = $('gpu').checked
+  $('credits').hidden = !wantsGPU
+  $('begin').disabled = !choice() || (wantsGPU && !$('balance').checked)
+  $('begin').textContent = wantsGPU ? 'GPU 켜고 시작' : '음성으로 시작'
 }
 
 async function loadOptions() {
@@ -39,6 +42,11 @@ async function loadOptions() {
       else if (!choice()) radio.checked = true
     }
     $('missing').textContent = missing.length ? missing.join(' · ') + ' API 키 미설정' : ''
+    $('link').hidden = !options.colab || options.linked
+    $('gpu').disabled = !options.colab || !options.linked
+    $('gpuNote').textContent = !options.colab ? 'Colab 연결 설정이 필요해요. 음성 모드에서는 GPU를 사용하지 않아요.'
+      : !options.linked ? '얼굴을 보려면 먼저 Colab 계정을 연결하세요.'
+      : '얼굴 모드는 Colab 컴퓨팅 단위를 사용해요. 응답 음성을 Colab으로 보내 입 모양을 만들어요.'
     update()
     status(choice() ? '' : '연결된 대화 모델이 없어요.')
   } catch {
@@ -60,9 +68,13 @@ function stop(message) {
   s.ctx?.close()
   if (s.ws?.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({type:'stop'}))
   s.ws?.close()
+  $('face').removeAttribute('src')
+  $('face').hidden = true
+  $('sound').hidden = false
   $('user').textContent = $('tutor').textContent = ''
   $('practice').hidden = true
   $('setup').hidden = false
+  $('balance').checked = false
   update()
   clock(480)
   status(message)
@@ -86,7 +98,9 @@ function state(s, phase, message) {
   $('talk').textContent = phase === 'talk' ? '전송' : '말하기'
   $('speed').disabled = !idle
   $('repeat').disabled = !idle || !s.chunks.length
-  $('soundLabel').textContent = ({idle:'À vous.',talk:'Je vous écoute.',play:'Camille',wait:'Un instant…'})[phase] || 'Bonjour.'
+  if (!$('face').src) {
+    $('soundLabel').textContent = ({idle:'À vous.',talk:'Je vous écoute.',play:'Camille',wait:'Un instant…'})[phase] || 'Bonjour.'
+  }
   status(message)
 }
 
@@ -146,8 +160,16 @@ $('speed').onclick = () => {
 function tick(s) {
   if (active !== s) return
   const now = s.ctx.currentTime
+  let latest
+  while (s.video.length && s.video[0].at <= now) latest = s.video.shift()
+  if (latest) {
+    $('face').src = latest.image.src
+    $('face').hidden = false
+    $('sound').hidden = true
+  }
   if (s.done && now >= s.next) {
     s.raf = 0
+    if (s.idle) $('face').src = s.idle
     state(s, 'idle', s.chunks.length ? '내 차례' : '음성 응답이 없어요. 다시 말해 주세요.')
     return
   }
@@ -168,6 +190,15 @@ function queue(s, packet) {
   src.playbackRate.value = speed
   src.connect(s.ctx.destination)
   const start = Math.max(s.next, s.ctx.currentTime + (s.next ? 0.005 : 0.16))
+  if (packet.frames?.length) {
+    const fps = packet.fps || packet.frames.length / buf.duration
+    packet.frames.forEach((jpeg,i) => {
+      if (i / fps >= buf.duration) return
+      const image = new Image()
+      image.src = 'data:image/jpeg;base64,' + jpeg
+      s.video.push({at:start + i/(fps*speed), image})
+    })
+  }
   src.start(start)
   s.next = start + buf.duration / speed
   if (!s.raf) s.raf = requestAnimationFrame(() => tick(s))
@@ -199,6 +230,12 @@ function receive(s, msg) {
       if (s.timer || ![16000,24000].includes(msg.rate)) throw Error()
       clearTimeout(s.wait)
       s.rate = msg.rate
+      if (msg.idle) {
+        s.idle = 'data:image/jpeg;base64,' + msg.idle
+        $('face').src = s.idle
+        $('face').hidden = false
+        $('sound').hidden = true
+      }
       const until = Date.now() + 480000
       s.timer = setInterval(() => {
         const left = Math.ceil((until - Date.now()) / 1000)
@@ -244,7 +281,7 @@ function receive(s, msg) {
 
 $('begin').onclick = async () => {
   if (active || !choice() || $('begin').disabled) return
-  const s = active = {chunks:[], next:0}
+  const s = active = {video:[], chunks:[], next:0}
   $('setup').hidden = true
   $('practice').hidden = false
   state(s, 'opening', '마이크 권한 확인 중')
@@ -272,9 +309,9 @@ $('begin').onclick = async () => {
     const url = new URL('/api/live', location.href)
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     url.searchParams.set('provider', choice().value)
-    url.searchParams.set('gpu', '0')
-    state(s, 'opening', '음성 모델 연결 중')
-    watch(s, 30000)
+    url.searchParams.set('gpu', $('gpu').checked ? '1' : '0')
+    state(s, 'opening', $('gpu').checked ? 'Colab GPU 준비 중' : '음성 모델 연결 중')
+    watch(s, $('gpu').checked ? 840000 : 30000)
     const ws = s.ws = new WebSocket(url)
     s.mic.port.onmessage = ({data}) => {
       if (active !== s || ws.readyState !== WebSocket.OPEN) return

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { handleAuth, readSession, FLOW_COOKIE } from "./auth.js";
 
-test("fresh resource tokens work with a weekly issuer lifetime, stale or mismatched tokens do not", async t => {
+test("issuer controls token expiry and the signed browser session outlives one week", async t => {
   const now = Math.floor(Date.now() / 1000);
   const week = 7 * 86400;
   const env = {
@@ -31,8 +31,15 @@ test("fresh resource tokens work with a weekly issuer lifetime, stale or mismatc
   assert.equal(accepted.status, 302);
   const cookie = accepted.headers.get("set-cookie").split(";")[0];
   assert.equal((await readSession(env, new Request(env.PUBLIC_ORIGIN, { headers: { cookie } }))).emailVerified, true);
-  for (const mismatch of [{ exp: now + week + 1 }, { iat: now - 901, exp: now + 60 },
+  assert.equal((await callback({ iat: now - week - 1, exp: now + week })).status, 302);
+  for (const mismatch of [{ iat: now - week, exp: now - 1 }, { iat: now + 3600 },
     { client_id: "other" }, { aud: "other" }, { token_use: "id" }]) {
     assert.equal((await callback(mismatch)).status, 401);
   }
+  assert.match(accepted.headers.get("set-cookie"), /Max-Age=2592000/);
+  const request = new Request(env.PUBLIC_ORIGIN, { headers: { cookie } });
+  const time = t.mock.method(Date, "now", () => (now + week + 86400) * 1000);
+  assert.equal((await readSession(env, request)).sub, "owner");
+  time.mock.mockImplementation(() => (now + 31 * 86400) * 1000);
+  assert.equal(await readSession(env, request), null);
 });

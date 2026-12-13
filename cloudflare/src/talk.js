@@ -1,8 +1,9 @@
 import { openVoice } from "./voice.js";
 
-export async function talk(client, env, provider, finish) {
+export async function talk(client, env, provider, renderer, finish) {
   let voice, duration, timeout, rate, started;
   let phase = "connecting", input = 0, output = 0, messages = 0;
+  let pcm = "", pending = Promise.resolve(), queued = 0;
 
   function cleanup() {
     if (phase === "closed") return;
@@ -39,6 +40,23 @@ export async function talk(client, env, provider, finish) {
     timeout = setTimeout(() => stop(message), ms);
   }
 
+  // One Colab kernel accepts one request at a time. Order captions and turn boundaries with the frames.
+  function enqueue(action) {
+    pending = pending.then(() => {
+      if (phase !== "closed") return action();
+    }).catch(() => stop("Colab에서 입 모양을 생성하지 못했어요."));
+  }
+
+  function render(samples) {
+    if (++queued > 30) return stop("Colab 영상 생성이 지연돼 연습을 종료했어요.");
+    enqueue(async () => {
+      const data = btoa(samples);
+      const frames = await renderer.render(data, rate);
+      queued--;
+      send({ type: "audio", data, frames, fps: 15 });
+    });
+  }
+
   function emit(event) {
     if (phase === "closed") return;
     if (event.type === "error") return stop(event.message);
@@ -46,9 +64,12 @@ export async function talk(client, env, provider, finish) {
       rate = event.rate;
       phase = "idle";
       duration = setTimeout(() => stop("오늘의 8분 연습을 마쳤어요."), 480000);
+      return send({ ...event, idle: renderer?.idle });
+    }
+    if (event.type === "caption") {
+      if (renderer && event.role === "tutor") return enqueue(() => send(event));
       return send(event);
     }
-    if (event.type === "caption") return send(event);
     if (phase === "listening") {
       phase = "waiting";
       voice.end();
@@ -57,16 +78,26 @@ export async function talk(client, env, provider, finish) {
     }
     if (event.type === "audio") {
       phase = "waiting";
-      watch(40000, "음성 응답이 지연돼 연습을 종료했어요.");
+      watch(40000, "음성이나 영상 응답이 지연돼 연습을 종료했어요.");
       const bytes = atob(event.data);
       output += bytes.length;
       if (output > 30 * rate * 2) return stop("한 번의 응답이 30초를 넘었어요.");
-      send(event);
+      if (!renderer) return send(event);
+      pcm += bytes;
+      while (pcm.length >= 2 * rate) {
+        render(pcm.slice(0, 2 * rate));
+        if (phase === "closed") return;
+        pcm = pcm.slice(2 * rate);
+      }
     } else if (event.type === "end") {
+      if (pcm) render(pcm);
+      pcm = "";
       output = 0;
-      clearTimeout(timeout);
-      phase = "idle";
-      send(event);
+      enqueue(() => {
+        clearTimeout(timeout);
+        phase = "idle";
+        send(event);
+      });
     }
   }
 
