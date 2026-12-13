@@ -18,7 +18,7 @@ compatibility_date = "2026-12-01"
 # --- 세션 주소 저장소 ---
 [[kv_namespaces]]
 binding = "KV"
-id = "여기에_kv_namespace_id"
+id = "0ad3aa48a62148198b4074a88921dee6"
 
 # --- Colab CLI 를 돌리는 컨테이너 (Lite) ---
 [[containers]]
@@ -50,7 +50,7 @@ SELF_URL = "https://learning.allenlabs.org"
 
 # allenlabs SSO (Better Auth) — memory-server-worker 와 같은 이슈어
 AUTH_ISSUER = "https://auth-api.allen.company"
-AUTH_SCOPES = "openid profile email"
+AUTH_SCOPES = "openid profile email offline_access memory:read"
 
 WAKE_COOLDOWN = "300"
 COLAB_GPU = "T4"

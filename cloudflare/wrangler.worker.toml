@@ -1,0 +1,46 @@
+# Camille — Worker 단독 배포 설정.
+#
+# wrangler.toml 은 컨테이너(Colab CLI 러너)까지 포함한 전체 구성이지만 두 가지
+# 이유로 지금 배포할 수 없습니다:
+#   1. 컨테이너 이미지를 빌드하려면 Docker 가 필요하고 이 PC 에는 없습니다.
+#   2. wrangler 4.122 기준 컨테이너 스키마가 다릅니다 — `[containers.images.base]`
+#      는 `image`(문자열) 여야 하고 `scheduling_policy` 는
+#      regional|moon|default 중 하나여야 합니다. "durable_object" 는 거부됩니다.
+#
+# 그래서 이 파일은 KV·assets·vars 만 가진 Worker 단독 구성입니다. index.worker.js
+# 를 쓰므로 Durable Object export 가 없고, triggerWake 는 env.COLAB_RUNNER 가
+# 없으면 스스로 건너뜁니다(src/index.js 의 가드).
+#
+#   npx wrangler deploy --config cloudflare/wrangler.worker.toml
+
+name = "french-tutor"
+main = "index.worker.js"
+compatibility_date = "2026-12-01"
+
+[[kv_namespaces]]
+binding = "KV"
+id = "0ad3aa48a62148198b4074a88921dee6"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+[[routes]]
+pattern = "learning.allenlabs.org"
+custom_domain = true
+
+[vars]
+PUBLIC_ORIGIN = "https://learning.allenlabs.org"
+SELF_URL = "https://learning.allenlabs.org"
+
+AUTH_ISSUER = "https://auth-api.allen.company"
+# offline_access: refresh token without a new sign-in.
+# memory:read: required by the auth server's resolveAuthorizationScope for any
+#   client that has a registered scope, regardless of the resource asked for.
+AUTH_SCOPES = "openid profile email offline_access memory:read"
+
+WAKE_COOLDOWN = "300"
+COLAB_GPU = "T4"
+
+# secrets: SSO_CLIENT_ID, SESSION_SECRET, ADMIN_TOKEN

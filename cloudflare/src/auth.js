@@ -60,7 +60,7 @@ export function readAuth(env, requestUrl) {
     authorizationEndpoint: `${issuer}/oauth/authorize`,
     tokenEndpoint: `${issuer}/oauth/token`,
     jwksUri: `${issuer}/.well-known/jwks.json`,
-    scopes: env.AUTH_SCOPES || "openid profile email",
+    scopes: env.AUTH_SCOPES || "openid profile email offline_access memory:read",
     configured: Boolean(issuer && env.SSO_CLIENT_ID && env.SESSION_SECRET),
   };
 }
@@ -139,9 +139,12 @@ async function verifyAccessToken(settings, token) {
   if (!jwksCache || jwksCache.uri !== settings.jwksUri) {
     jwksCache = { uri: settings.jwksUri, set: createRemoteJWKSet(new URL(settings.jwksUri)) };
   }
+  // `aud` is the protected resource, not the client: the auth server mints
+  // these with `aud: resource` (oauth-tokens.ts mintResourceAccessToken), and
+  // the resource we request is our own origin.
   const { payload } = await jwtVerify(token, jwksCache.set, {
     issuer: settings.issuer,
-    audience: settings.clientId,
+    audience: settings.origin,
   });
 
   const now = Math.floor(Date.now() / 1000);
@@ -185,6 +188,8 @@ export async function handleAuth(request, env, url) {
     target.searchParams.set("state", state);
     target.searchParams.set("code_challenge", challenge);
     target.searchParams.set("code_challenge_method", "S256");
+    // RFC 8707: name the protected resource, or authorize returns invalid_target.
+    target.searchParams.set("resource", settings.origin);
 
     return new Response(null, {
       status: 302,
@@ -220,6 +225,7 @@ export async function handleAuth(request, env, url) {
       redirect_uri: flow.redirectUri,
       client_id: settings.clientId,
       code_verifier: flow.verifier,
+      resource: settings.origin,
     });
 
     let tokenRes;
