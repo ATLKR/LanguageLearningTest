@@ -83,6 +83,7 @@ async function issueSession(env, principal) {
       JSON.stringify({
         sub: principal.subject,
         email: principal.email || "",
+        emailVerified: principal.emailVerified === true,
         name: principal.name || "",
         exp: Math.floor(Date.now() / 1000) + SESSION_TTL_S,
       })
@@ -157,6 +158,7 @@ async function verifyAccessToken(settings, token) {
   return {
     subject: String(payload.sub || ""),
     email: payload.email ? String(payload.email) : "",
+    emailVerified: payload.emailVerified === true,
     name: payload.name ? String(payload.name) : "",
   };
 }

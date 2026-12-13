@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Camille · 프랑스어 회화</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./live.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1 lang="fr">
+      <svg viewBox="0 0 44 44" width="42" height="42" aria-hidden="true" fill="none">
+        <path d="M40 20C40 8 29 3 20 4S3 13 4 23c1 5 4 9 8 12l-1 6 9-4c9 1 18-5 20-17Z" stroke="currentColor" stroke-width="2"/>
+        <path d="M31 14c-11-4-17 5-17 11s10 6 15 0" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/>
+        <circle cx="29" cy="14" r="3.5" fill="#b56543"/>
+      </svg>
+      Camille
+    </h1>
+    <div class="clock"><time id="clock">08:00</time><progress id="progress" aria-label="연습 남은 시간" max="480" value="480"></progress></div>
+  </header>
+  <section id="setup">
+    <p class="kicker" lang="fr">Conversation française</p>
+    <h2 lang="fr">On se parle<em> ?</em></h2>
+    <p class="intro">프랑스어로 한 문장씩, 8분 동안 대화해요.</p>
+    <div id="access" hidden>
+      <p id="notice"></p>
+      <a id="login" href="/auth/login" hidden>로그인하기 ↗</a>
+      <details id="identity" hidden>
+        <summary>내 계정의 OWNER_SUB 확인</summary>
+        <code id="subject"></code>
+      </details>
+    </div>
+    <div id="settings" hidden>
+    <fieldset>
+      <legend>대화 모델</legend>
+      <div class="options">
+        <label><input type="radio" name="model" value="gemini" disabled>Gemini Live</label>
+        <label><input type="radio" name="model" value="openai" disabled>GPT-Live</label>
+      </div>
+    </fieldset>
+    <p id="missing" class="note"></p>
+    <button class="main" id="begin" disabled>음성으로 시작</button>
+    <p class="note">‘말하기’를 한 번 누르면 ‘전송’을 누르거나 상대가 답할 때까지 최대 1분간 선택한 모델로 음성을 보내요. 연결 중에는 API 이용료가 발생할 수 있어요. 화면을 벗어나면 연습이 끝나요.</p>
+    </div>
+  </section>
+  <section id="practice" hidden>
+    <div id="screen">
+      <div id="sound" lang="fr">
+        <svg viewBox="0 0 198 80" width="198" height="80" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
+          <path d="M3 38v4m12-8v12m12-16v20m12-29v38m12-46v54m12-39v24m12-29v34m12-49v64m12-59v54m12-29v4m12-12v20m12-36v52m12-44v36m12-28v20m12-15v10m12-8v6m12-5v4"/>
+        </svg>
+        <span id="soundLabel">À vous.</span>
+      </div>
+    </div>
+    <div id="captions" lang="fr" tabindex="0">
+      <p id="user"></p>
+      <p id="tutor"></p>
+    </div>
+    <div class="controls">
+      <button id="subs" aria-pressed="true">자막 켜짐</button>
+      <button id="speed" aria-label="재생 속도">1.0×</button>
+      <button id="repeat" disabled>다시 듣기</button>
+    </div>
+    <div class="actions">
+      <button id="talk" class="main" disabled>말하기</button>
+      <button id="finish">종료</button>
+    </div>
+  </section>
+  <p id="status" role="status" aria-live="polite">연결 설정 확인 중</p>
+  <noscript>대화를 시작하려면 JavaScript를 허용해 주세요.</noscript>
+</main>
+</body>
+</html>
