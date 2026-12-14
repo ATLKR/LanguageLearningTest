@@ -277,6 +277,22 @@ assert.equal(mouthVisible,false)
 assert.equal(material.rounded.value,0)
 await pose({speaking:true,volume:.32,vowel:.08})
 assert.ok(material.rounded.value>.9)
+// A mid-syllable jump in loudness must not swap the two photographed mouths in one frame.
+{
+  const scene = await createCamille({clientHeight:480})
+  let now = 0
+  const opened = new Map()
+  globalThis.performance = {now:() => now}
+  globalThis.matchMedia = () => ({matches:false})
+  for (now=40; now<=720; now+=40) {
+    scene.update({speaking:true, listening:false, volume:now>=240 ? .5 : .1, vowel:.1, userVoice:0})
+    if (now>240) opened.set(now-240, material.rounded.value)
+  }
+  const first = opened.get(Math.min(...opened.keys()))
+  assert.ok(first < .6, `the crop arrived at ${first} one frame in`)
+  assert.ok((opened.get(160) ?? 0) > .6)
+  assert.ok(material.rounded.value > .95)
+}
 globalThis.missingAtlas = true
 await pose(rounded)
 assert.equal(material.rounded.value,0)

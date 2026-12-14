@@ -233,7 +233,7 @@ export async function createCamille(canvas) {
   let last = 0, nextBlink = 2.4, nodAt = -4, voiced = 0, lastVoice = -4
   let focus = 0, glance = 0, thinkingAt, nodSize = 0
   let smile = 0, surprise = 0, curious = 0, sympathy = 0
-  let jaw = 0, round = 0, attention = 0, emphasis = 0, move = 1
+  let jaw = 0, round = 0, mask = 0, attention = 0, emphasis = 0, move = 1
   const start = performance.now()
   return {
     update({speaking,listening,volume,vowel,userVoice,pose:gpu,heldPose,mode='conversation',thinking,resumed,cue}) {
@@ -279,7 +279,9 @@ export async function createCamille(canvas) {
       const centre = points[13]
       const protrusion = gpu ? ((gpu[centre.offset+2]-128)/2-jaw*centre.dz)/22 : round*3.5
       const coverage = gpu ? THREE.MathUtils.clamp((protrusion-.04)/.66,0,1) : smoothstep(protrusion,.22,.65)
-      const rounded = uniforms.rounded.value = ready*coverage*smoothstep(jaw,.02,.12)
+      // Without phonemes the crop swap lands mid-syllable, so fade it over ~200 ms.
+      if (!gpu) mask = damp(mask, coverage, 11, dt)
+      const rounded = uniforms.rounded.value = ready*(gpu ? coverage : mask)*smoothstep(jaw,.02,.12)
       const hearing = listening && !speaking && userVoice > .022*8
       if (!thinking || hearing || speaking || resumed) thinkingAt = undefined
       else thinkingAt ??= t
