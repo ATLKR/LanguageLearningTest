@@ -247,7 +247,7 @@ function showRecap(entry, justNow = false) {
   if (!recapFresh(latest)) latest = undefined
   $('recap').hidden = !latest
   $('recap').textContent = latest ? recapText(latest, justNow) : ''
-  showHistory()
+  showHistory(!!latest)
 }
 
 // Only the last call fits in the one-line recap. The list answers the question
@@ -263,12 +263,13 @@ function historyLine(entry) {
   return parts.filter(Boolean).join(' · ')
 }
 
-function showHistory() {
+function showHistory(shown) {
   let all = []
   try { all = JSON.parse(localStorage.getItem(recapKey)) || [] } catch { all = [] }
   const kept = (Array.isArray(all) ? all : []).filter(entry => entry && (entry.at || entry.ms || entry.line))
-  // The recap line is the newest call, so repeating it here would say it twice.
-  const earlier = kept.slice(0, -1).slice(-5)
+  // The recap line is the newest call, so repeating it here would say it twice —
+  // unless that call is too old to show above, in which case it belongs here.
+  const earlier = kept.slice(0, shown ? Math.max(0, kept.length - 1) : kept.length).slice(-5)
   $('history').hidden = !earlier.length
   $('historyCount').textContent = earlier.length ? earlier.length + '회' : ''
   $('recapList').textContent = earlier.reverse().map(historyLine).join('\n')

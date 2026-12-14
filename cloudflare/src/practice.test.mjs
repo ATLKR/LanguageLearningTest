@@ -1534,23 +1534,42 @@ assert.equal(vm.runInContext("recapText({ ms: 305000 })", browser), "지난 수�
 assert.equal(vm.runInContext("recapText({ ms: 45000 })", browser), "지난 수업 · 45초");
 
 // Past calls are listed once there is more than one to list.
-const day = date => new Date(2026, 11, date, 12).getTime();
+const back = days => {
+  const at = new Date();
+  at.setDate(at.getDate() - days);
+  at.setHours(12, 0, 0, 0);
+  return at.getTime();
+};
+const label = ms => {
+  const at = new Date(ms);
+  return (at.getMonth() + 1) + "월 " + at.getDate() + "일";
+};
+const older = [back(3), back(2), back(1)];
 disk.set("camille.recap", JSON.stringify([
-  { at: day(12), ms: 600000, turns: 8, level: "b1", line: "Ah, la Bretagne !", phrases: ["une boulangerie"] },
-  { at: day(13), ms: 900000, turns: 12, level: "b1", line: "Très bien.", phrases: [] },
-  { at: day(14), ms: 300000, turns: 4, level: "a1", line: "Bonjour.", phrases: ["s il vous plaît"] },
+  { at: older[0], ms: 600000, turns: 8, level: "b1", line: "Ah, la Bretagne !", phrases: ["une boulangerie"] },
+  { at: older[1], ms: 900000, turns: 12, level: "b1", line: "Très bien.", phrases: [] },
+  { at: older[2], ms: 300000, turns: 4, level: "a1", line: "Bonjour.", phrases: ["s il vous plaît"] },
 ]));
 vm.runInContext("showRecap()", browser);
 assert.equal(ui.history.hidden, false);
 assert.equal(ui.historyCount.textContent, "2회");
 assert.equal(ui.recapList.textContent, [
-  "12월 13일 · 15분 · 12번 주고받음",
-  "12월 12일 · 10분 · 8번 주고받음 · « une boulangerie »",
+  label(older[1]) + " · 15분 · 12번 주고받음",
+  label(older[0]) + " · 10분 · 8번 주고받음 · « une boulangerie »",
 ].join("\n"));
 // One call is already the recap line, so the list stays folded.
-disk.set("camille.recap", JSON.stringify([{ at: day(14), ms: 300000, turns: 4 }]));
+disk.set("camille.recap", JSON.stringify([{ at: back(1), ms: 300000, turns: 4 }]));
 vm.runInContext("showRecap()", browser);
 assert.equal(ui.history.hidden, true);
+// A call older than a week is not the recap line, so the list keeps it.
+disk.set("camille.recap", JSON.stringify([
+  { at: Date.now() - 20 * 86400000, ms: 600000, turns: 8 },
+  { at: Date.now() - 10 * 86400000, ms: 900000, turns: 12 },
+]));
+vm.runInContext("showRecap()", browser);
+assert.equal(ui.recap.hidden, true);
+assert.equal(ui.history.hidden, false);
+assert.equal(ui.historyCount.textContent, "2회");
 // A stored call without a date still reads as one line.
 assert.equal(vm.runInContext("historyLine({ ms: 60000 })", browser), "1분");
 

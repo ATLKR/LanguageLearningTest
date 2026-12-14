@@ -81,8 +81,13 @@ main:has(#practice:not([hidden])) #clock { display: flex }
   background: #a59a90 url(./studio-lite.webp) center / cover;
   box-shadow: 0 12px 28px -18px #49331d5c;
 }
-#camille3d { position: absolute; inset: 0; width: 100%; height: 100%; visibility: hidden }
-#screen.live3d #camille3d { visibility: visible }
+#camille3d { position: absolute; inset: 0; width: 100%; height: 100%; visibility: hidden;
+  opacity: 0 }
+/* The first WebGL frame lands over the same face as a photograph; fading it in keeps
+   the swap from reading as a jolt. An animation runs on the class change; a
+   transition from visibility:hidden never starts. */
+#screen.live3d #camille3d { visibility: visible; opacity: 1; animation: faceIn .35s ease }
+@keyframes faceIn { from { opacity: 0 } }
 #selfView {
   position: absolute; bottom: 12px; right: 12px; z-index: 1;
   width: 24%; aspect-ratio: 4/5;
@@ -316,6 +321,9 @@ summary, .logout { padding-block: 9px }
   #tutor { font-size: 1.35rem }
   .controls button { font-size: .81rem }
   #speed::before, #repeat::before { display: none }
+}
+@media (prefers-reduced-motion: reduce) {
+  #screen.live3d #camille3d { animation: none }
 }
 @media (forced-colors: active) {
   .toggle input { appearance: auto }
