@@ -115,17 +115,31 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       if (result.cue?.gesture === "none" && reactions.includes(result.cue.expression) && result.transcript.trim()) {
         emit(result.cue);
       } else pendingCue = result.cue;
-      reading = {
-        pausedAt, sentAt: Date.now(), bytes: 0, chars: 0, pending: [],
-        anotherPhrase: /[.!?…。！？]\s+\S/u.test(result.speech),
+      const read = () => {
+        reading = {
+          pausedAt, sentAt: Date.now(), bytes: 0, chars: 0, pending: [],
+          anotherPhrase: /[.!?…。！？]\s+\S/u.test(result.speech),
+        };
+        send({ type: "session.instructions.append", delegation_id: null, content });
       };
-      send({ type: "session.instructions.append", delegation_id: null, content });
-      waiting = setTimeout(() => {
-        if (!reading || closed) return;
-        interrupt();
-        caption("tutor", result.speech);
-        emit({ type: "status", failedTurn: true, message: "음성 재생이 지연돼 답변을 자막으로 표시했어요." });
-      }, 12000);
+      // A silent Live session gets one more request before the reply falls back to captions.
+      const watchReading = retried => {
+        waiting = setTimeout(() => {
+          if (!reading || closed) return;
+          if (!retried) {
+            // Nothing was voiced, so the phone keeps the turn and only the read is repeated.
+            reading = voiced = false;
+            send({ type: "session.instructions.append", delegation_id: null, content: "Stop speaking now. Wait for the next read request." });
+            read();
+            return watchReading(true);
+          }
+          interrupt();
+          caption("tutor", result.speech);
+          emit({ type: "status", failedTurn: true, message: "음성 재생이 지연돼 답변을 자막으로 표시했어요." });
+        }, 6000);
+      };
+      read();
+      watchReading(false);
     } catch (error) {
       if (closed || request !== current) return;
       const message = current.signal.aborted ? "Astra 응답 시간이 초과됐어요." :

@@ -672,7 +672,9 @@ test("an extended utterance retains its ending and unmuting preserves the delaye
   assert.ok(atob(clip.audio_url.split(",")[1]).endsWith("#\0"));
   voice.end();
   voice.start();
-  t.mock.timers.tick(12000);
+  t.mock.timers.tick(6000);
+  assert.ok(!events.some(e => e.role === "tutor"));
+  t.mock.timers.tick(6000);
   assert.ok(events.some(e => e.role === "tutor" && e.text === "Très bien !"));
   assert.ok(events.some(e => e.type === "status" && e.failedTurn === true));
   voice.close();

@@ -475,3 +475,21 @@ test("a dropped analysis connection costs one retry, not the learner's turn", as
   assert.ok(!client.sent.some(m => m.failedTurn))
   assert.ok(upstream.sent.some(m => m.type === "session.instructions.append"))
 })
+
+test("a silent Live session is asked once more before the reply drops to captions", async t => {
+  const { client, upstream } = await connect(t, null, "openai", true)
+  client.push({ type: "speech" })
+  client.push(new ArrayBuffer(1280))
+  client.push({ type: "pause" })
+  await tick()
+  const reads = () => upstream.sent.filter(m => m.type === "session.instructions.append" &&
+    String(m.content).startsWith("Read exactly"))
+  assert.equal(reads().length, 1)
+  t.mock.timers.tick(6000)
+  await tick()
+  assert.equal(reads().length, 2)
+  t.mock.timers.tick(6000)
+  await tick()
+  assert.equal(reads().length, 2)
+  assert.ok(client.sent.some(m => m.failedTurn))
+})
