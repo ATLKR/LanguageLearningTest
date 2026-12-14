@@ -15,8 +15,12 @@
   <meta name="twitter:card" content="summary">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
-  <link rel="preload" as="image" href="./studio.webp">
-  <link rel="preload" as="image" href="./expression.webp">
+  <!-- The portrait is the first frame; the module asks for it with
+       crossorigin=anonymous, so the preload has to match or it is downloaded
+       twice. The mouth-interior exposure is fetched only after the portrait
+       arrives: on a slow connection it is the same size and would hold the
+       face off screen. -->
+  <link rel="preload" as="image" href="./studio.webp" crossorigin="anonymous">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./live.js"></script>
 </head>

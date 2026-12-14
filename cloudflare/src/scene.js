@@ -86,11 +86,16 @@ const fragmentShader = `
 export async function createCamille(canvas) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const loader = new THREE.TextureLoader()
-  const [portrait, expression] = await Promise.all(['studio','expression'].map(name => loader.loadAsync('./' + name + '.webp')))
-  for (const map of [portrait, expression]) {
-    map.flipY = false
-    map.colorSpace = THREE.SRGBColorSpace
-  }
+  // The first frame needs the portrait only. The expression exposure is the
+  // mouth interior; on emulated Slow 4G both textures together arrive at 10.4 s
+  // while the portrait alone lands in about half that. A dark pixel stands in
+  // until the real map arrives, like the articulation atlas below.
+  const portrait = await loader.loadAsync('./studio.webp')
+  portrait.flipY = false
+  portrait.colorSpace = THREE.SRGBColorSpace
+  const expression = new THREE.DataTexture(new Uint8Array([16, 11, 11, 255]), 1, 1)
+  expression.colorSpace = THREE.SRGBColorSpace
+  expression.needsUpdate = true
   const renderer = new THREE.WebGLRenderer({canvas, antialias:true})
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
   const camera = new THREE.PerspectiveCamera(30, 1, 100, 7000)
@@ -105,7 +110,14 @@ export async function createCamille(canvas) {
     map.flipY = false
     map.colorSpace = THREE.SRGBColorSpace
     uniforms.atlas.value = map
-  }, () => {}) // Keep the original two exposures on fetch/decode failure.
+  }, () => {}) // Keep the original exposure on fetch/decode failure.
+  loader.loadAsync('./expression.webp').then(map => {
+    if (disposed) return map.dispose()
+    map.flipY = false
+    map.colorSpace = THREE.SRGBColorSpace
+    uniforms.expression.value.dispose?.()
+    uniforms.expression.value = map
+  }, () => {}) // The placeholder is a usable dark mouth interior.
   const skin = new THREE.ShaderMaterial({uniforms, vertexShader, fragmentShader, side:THREE.DoubleSide})
   const shape = new THREE.BufferGeometry()
   const { vertices } = face, indices = face.indices.slice()

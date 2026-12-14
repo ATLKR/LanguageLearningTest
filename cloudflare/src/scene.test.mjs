@@ -8,6 +8,7 @@ const mock = `
   export class TextureLoader {
     async loadAsync(path) {
       if (path.endsWith('articulation.webp') && globalThis.missingAtlas) throw Error('404')
+      if (path.endsWith('expression.webp') && globalThis.expressionGate) return globalThis.expressionGate()
       return {image:{width:640,height:192}}
     }
   }
@@ -50,6 +51,19 @@ async function pose(input, reduced = false, until = 800) {
     face.getY(159)-face.getY(145), face.getY(13)-face.getY(14), face.getX(520), face.getX(543)]
 }
 const rest = await pose({})
+// The face must appear before the mouth-interior exposure does: on a slow
+// connection that second texture is as large as the portrait, and waiting for
+// both doubles the time before anything is drawn.
+let openExpression
+globalThis.expressionGate = () => new Promise(done => { openExpression = done })
+const early = await createCamille({clientHeight:480})
+early.update({volume:0, vowel:.4, listening:true})
+assert.equal(material.expression.value.image.width, 1)
+const detail = {image:{width:1122, height:1402}, dispose(){}}
+openExpression(detail)
+await new Promise(done => setImmediate(done))
+assert.equal(material.expression.value, detail)
+globalThis.expressionGate = null
 const blink = await pose({}, false, 2480)
 // At contact both lower lids have lifted into the lash transition. Neither
 // mesh crosses over its upper lid, even when the open exposure is hidden.
