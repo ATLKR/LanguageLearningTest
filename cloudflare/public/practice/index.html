@@ -16,17 +16,14 @@
   <meta name="robots" content="noindex, nofollow">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
-  <!-- The first frame is the compressed portrait; the module asks for it with
-       crossorigin=anonymous, so the preload has to match or it is downloaded
-       twice. The full portrait and the mouth interior follow once the face is
-       on screen: on a slow connection they are three times its size. -->
-  <link rel="preload" as="image" href="./studio-lite.webp" crossorigin="anonymous">
+  <!-- The first frame is the compressed portrait. No crossorigin: the stylesheet
+       asks for it as a plain image, and a preload with another credentials mode is
+       thrown away and fetched again. It is the largest paint, so it goes first and
+       the renderer behind it waits its turn on a slow connection. The full portrait
+       and the mouth interior follow once the face is on screen. -->
+  <link rel="preload" as="image" href="./studio-lite.webp" fetchpriority="high">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./live.js"></script>
-  <!-- live.js is the module that is parsed, then it imports the renderer. Naming
-       the renderer here starts that fetch in the same round trip, so a repeat
-       visit does not pay another 400 ms before the face can move. -->
-  <link rel="modulepreload" href="./dist/scene.js">
 </head>
 <body>
 <main>
