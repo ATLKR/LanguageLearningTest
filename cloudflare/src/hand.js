@@ -258,7 +258,11 @@ function geometry() {
         p.y += step*c*cos(mid)
         p.z += step*forward*sin(mid)
         v.set(-s*sin(next)+inward*cos(next),-c*sin(next),forward*cos(next))
-        if (f>=.16) ring(radius*r,radius*r*.94,.65+.35*shade,f)
+        if (f>=.16) {
+          // Fingers emerge from the palm in shadow. Fade it out over the proximal phalanx.
+          const web = 1-.34*Math.max(0,1-(f-.16)/.42)
+          ring(radius*r,radius*r*.94,(.65+.35*shade)*web,f)
+        }
         prev = f
         angle = next
       }
