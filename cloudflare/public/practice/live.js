@@ -174,13 +174,20 @@ if (window.WebGLRenderingContext) {
 // A finished lesson leaves one short line behind, so the next visit starts from it.
 // A lesson you just left is not "지난 수업", and your own last sentence is the
 // part worth re-reading, so both get their own line.
-function recapText({ ms = 0, turns = 0, line = '', said = '', level: at } = {}, justNow = false) {
+function recapText({ ms = 0, turns = 0, line = '', said = '', phrases = [], level: at } = {}, justNow = false) {
   const minutes = Math.floor(ms / 60000), seconds = Math.round(ms / 1000) % 60
+  const kept = Array.isArray(phrases) && phrases.length
+    ? '\n표현: ' + phrases.map(phrase => '« ' + phrase + ' »').join(' · ') : ''
   return (justNow ? '방금 마친 수업' : '지난 수업') + ' · ' + (levelNames[at] ? levelNames[at] + ' · ' : '') +
     (minutes ? minutes + '분 ' + seconds + '초' : seconds + '초') +
     (turns ? ' · ' + turns + '번 주고받음' : '') + (line ? '\nCamille: « ' + line + ' »' : '') +
-    (said ? '\n나: « ' + said + ' »' : '')
+    (said ? '\n나: « ' + said + ' »' : '') + kept
 }
+
+// Camille names the phrase she is teaching in guillemets. Those are the lines
+// worth keeping from a lesson, so the recap carries them into the next visit.
+const quoted = text => [...String(text).matchAll(/«\s*([^»]{2,60}?)\s*»/g)]
+  .map(match => match[1].replace(/\s+/g, ' ').trim())
 
 // A lesson from last month is history, not a reminder.
 const recapFresh = entry => !!entry && Date.now() - (entry.at || 0) < 7 * 24 * 60 * 60 * 1000
@@ -433,7 +440,8 @@ function stop(message, replaced = false) {
   if (!s.check && s.started) {
     const clean = text => (text || '').replace(/\s+/g, ' ').trim().slice(0, 140)
     saveRecap({ at: Date.now(), ms: performance.now() - s.started, turns: s.turns || 0,
-      level: s.stage, line: clean($('tutor').textContent), said: clean(s.said) })
+      level: s.stage, line: clean($('tutor').textContent), said: clean(s.said),
+      phrases: (s.phrases || []).map(clean) })
   }
   const offline = s.ws?.readyState !== WebSocket.OPEN
   if (active) disconnect(s, 'stop')
@@ -465,7 +473,7 @@ function detach(retry = false) {
   if (!s) return
   if (!s.room) return stop(retry ? '연결이 종료됐어요. 계정과 네트워크를 확인해 주세요.' : '화면을 벗어나 통화를 종료했어요.')
   const {provider, room, silent, started, mode} = s
-  parked = {provider, room, silent, started, mode, said: s.said, attempts: retry ? s.attempts : 0, since: s.since}
+  parked = {provider, room, silent, started, mode, said: s.said, phrases: s.phrases, attempts: retry ? s.attempts : 0, since: s.since}
   disconnect(s, 'detach')
   $('avatarStatus').hidden = true
   if (!retry || document.hidden) return
@@ -1269,6 +1277,10 @@ function receive(s, msg) {
       }
       $(msg.role).textContent += msg.text
       if (msg.role === 'user') s.said = $('user').textContent
+      else for (const phrase of quoted($('tutor').textContent)) {
+        s.phrases ||= []
+        if (s.phrases.length < 4 && !s.phrases.includes(phrase)) s.phrases.push(phrase)
+      }
       followCaptions()
       break
     }
@@ -1546,7 +1558,7 @@ async function start(saved, file) {
   const room = saved?.room || (gpu && !file ? crypto.randomUUID() : null)
   const s = active = {
     provider:saved?.provider || choice().value, room, noiseWindow:[],
-    attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started, since:saved?.since,
+    attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started, since:saved?.since, phrases:saved?.phrases,
     gpu, check:file ? {gpu, makeClip, gestures:new Set(), expressions:new Map(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
     muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
     timedFrames:0, lateFrames:0, level:0, stage:level(), said:saved?.said ?? '',

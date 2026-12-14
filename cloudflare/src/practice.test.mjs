@@ -1440,6 +1440,11 @@ assert.equal(recapText({ ms: 41000, level: "zz" }), "지난 수업 · 41초");
 assert.equal(recapText({ ms: 252000, turns: 12, line: "Ah, la Bretagne !", said: "Je suis allé à Saint-Malo.", level: "b1" }, true),
   "방금 마친 수업 · B1 · 4분 12초 · 12번 주고받음\nCamille: « Ah, la Bretagne ! »\n나: « Je suis allé à Saint-Malo. »");
 assert.equal(recapText({ ms: 41000, said: "Bonjour." }, true), "방금 마친 수업 · 41초\n나: « Bonjour. »");
+// A correction names the phrase she is teaching; the recap keeps those.
+assert.equal(recapText({ ms: 41000, phrases: ["une boulangerie", "s il vous plaît"] }, true),
+  "방금 마친 수업 · 41초\n표현: « une boulangerie » · « s il vous plaît »");
+assert.equal(recapText({ ms: 41000, phrases: [] }), "지난 수업 · 41초");
+assert.equal(recapText({ ms: 41000, phrases: "nope" }), "지난 수업 · 41초");
 const saveRecap = vm.runInContext("saveRecap", browser);
 disk.delete("camille.recap");
 saveRecap({ at: Date.now(), ms: 41000, turns: 3, line: "Bonjour !" });
@@ -1466,6 +1471,17 @@ const recapLines = ui.recap.textContent.split("\n");
 assert.match(recapLines[0], /^방금 마친 수업 · (?:\S+ · )?0초/);
 assert.equal(recapLines[1], "Camille: « Très bien ! »");
 assert.equal(recapLines[2], "나: « Je voudrais un café. »");
+
+// Camille names the phrase in guillemets; it survives into the recap.
+disk.delete("camille.recap");
+select();
+await ui.begin.onclick();
+ws.emit("ready",{gpu:false,rate:16000});
+ws.emit("caption",{role:"tutor",text:"On dit plutôt « une boulangerie » et « s il vous plaît »."});
+ui.finish.onclick();
+const keptPhrases = JSON.parse(disk.get("camille.recap")).at(-1);
+assert.deepEqual(keptPhrases.phrases, ["une boulangerie", "s il vous plaît"]);
+assert.match(ui.recap.textContent, /\n표현: « une boulangerie » · « s il vous plaît »$/);
 
 // The chosen level survives a visit: the Worker ignores unknown ones, the page restores it.
 disk.set("camille.level", "b1");
