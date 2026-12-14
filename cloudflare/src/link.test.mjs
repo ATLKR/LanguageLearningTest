@@ -65,6 +65,7 @@ const kv = {
     if (entry === undefined) return null;
     return format === "json" ? JSON.parse(entry.value) : entry.value;
   },
+  delete: async name => { store.delete(name); },
 };
 env.KV = kv;
 const start = Date.now();
@@ -90,7 +91,7 @@ assert.deepEqual(await readLink(request("/", name + "=" + online), env, owner), 
 const saved = JSON.parse(store.get("colab:owner").value);
 assert.equal(saved.email, env.GOOGLE_OWNER_EMAIL);
 assert.equal(saved.refresh, result.refresh_token);
-assert.equal(store.get("colab:owner").options.expirationTtl, 60 * 24 * 60 * 60);
+assert.equal(store.get("colab:owner").options.expirationTtl, 365 * 24 * 60 * 60);
 // The cookie stays bound to the session that earned it; the server copy is the
 // app's, so a second signed-in device is not left without GPU.
 assert.equal(await readLink(request("/", cookie), { ...env, KV: null }, other), null);
@@ -150,6 +151,13 @@ const pulled = await readLink(request("/"), env, other);
 assert.equal(pulled.token, fresh.access_token);
 assert.equal(pulled.refresh, read.refresh);
 assert.equal(JSON.parse(store.get("colab:owner").value).token, fresh.access_token);
+// Google revoking the grant should clear the copy instead of leaving it behind.
+store.set("colab:owner", { value: JSON.stringify({
+  email: env.GOOGLE_OWNER_EMAIL, token: "stale", refresh: read.refresh, expires: Date.now() - 1000,
+}), options: {} });
+reply = () => Response.json({ ...fresh, error: "invalid_grant" });
+assert.equal(await readLink(request("/"), env, other), null);
+assert.equal(store.has("colab:owner"), false);
 const rotated = crypto.randomUUID();
 reply = () => Response.json({ ...fresh, scope: result.scope, refresh_token: rotated });
 assert.equal((await renewLink(env, read.refresh)).refresh, rotated);

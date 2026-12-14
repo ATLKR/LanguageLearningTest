@@ -3,9 +3,10 @@ import { base64url, EncryptJWT, jwtDecrypt } from "jose";
 const SCOPES = ["openid", "email", "https://www.googleapis.com/auth/colaboratory"];
 const FLOW = "__Host-camille_colab_flow";
 const LINK = "__Host-camille_colab";
-// Server copy of the owner's grant, keyed for the whole app, 60 days.
+// Server copy of the owner's grant for the whole app. A refresh grant does not
+// expire on its own, so the copy lives a year and every renewal pushes it out.
 const OWNER = "colab:owner";
-const OWNER_TTL = 60 * 24 * 60 * 60;
+const OWNER_TTL = 365 * 24 * 60 * 60;
 const digest = async text =>
   new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 
@@ -84,7 +85,13 @@ async function ownerLink(env, session) {
       const next = await renewLink(env, saved.refresh);
       await saveOwnerLink(env, next, saved.email);
       return { token: next.token, expires: next.expires, refresh: next.refresh };
-    } catch {}
+    } catch (error) {
+      // A revoked grant fails the same way as a broken response, so only the
+      // scope/credential answer clears the copy; a network blip keeps it.
+      if (/권한이나 인증/.test(error?.message || "")) {
+        try { await env.KV?.delete(OWNER); } catch {}
+      }
+    }
   }
   if (saved.expires <= Date.now()) return null;
   const { token, expires, refresh } = saved;
