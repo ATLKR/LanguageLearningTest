@@ -1350,16 +1350,35 @@ assert.equal(recapText({ ms: 252000, turns: 12, line: "Ah, la Bretagne !", level
   "지난 수업 · B1 · 4분 12초 · 12번 주고받음\nCamille: « Ah, la Bretagne ! »");
 assert.equal(recapText({ ms: 41000 }), "지난 수업 · 41초");
 assert.equal(recapText({ ms: 41000, level: "zz" }), "지난 수업 · 41초");
+assert.equal(recapText({ ms: 252000, turns: 12, line: "Ah, la Bretagne !", said: "Je suis allé à Saint-Malo.", level: "b1" }, true),
+  "방금 마친 수업 · B1 · 4분 12초 · 12번 주고받음\nCamille: « Ah, la Bretagne ! »\n나: « Je suis allé à Saint-Malo. »");
+assert.equal(recapText({ ms: 41000, said: "Bonjour." }, true), "방금 마친 수업 · 41초\n나: « Bonjour. »");
 const saveRecap = vm.runInContext("saveRecap", browser);
 disk.delete("camille.recap");
 saveRecap({ at: Date.now(), ms: 41000, turns: 3, line: "Bonjour !" });
 assert.equal(ui.recap.hidden, false);
-assert.equal(ui.recap.textContent, "지난 수업 · 41초 · 3번 주고받음\nCamille: « Bonjour ! »");
+assert.equal(ui.recap.textContent, "방금 마친 수업 · 41초 · 3번 주고받음\nCamille: « Bonjour ! »");
 assert.equal(JSON.parse(disk.get("camille.recap")).length, 1);
 assert.deepEqual(JSON.parse(disk.get("camille.recap"))[0].line, "Bonjour !");
 // Only the five most recent lessons are kept.
 for (let i = 0; i < 7; i++) saveRecap({ at: i, ms: 60000 });
 assert.equal(JSON.parse(disk.get("camille.recap")).length, 5);
+
+// Stopping a lesson keeps the learner's own last sentence next to Camille's.
+disk.delete("camille.recap");
+select();
+await ui.begin.onclick();
+ws.emit("ready",{gpu:false,rate:16000});
+ws.emit("caption",{role:"user",text:"  Je voudrais un café.  "});
+ws.emit("caption",{role:"tutor",text:"Très bien !"});
+ui.finish.onclick();
+const finished = JSON.parse(disk.get("camille.recap")).at(-1);
+assert.equal(finished.said, "Je voudrais un café.");
+assert.equal(finished.line, "Très bien !");
+const recapLines = ui.recap.textContent.split("\n");
+assert.match(recapLines[0], /^방금 마친 수업 · (?:\S+ · )?0초/);
+assert.equal(recapLines[1], "Camille: « Très bien ! »");
+assert.equal(recapLines[2], "나: « Je voudrais un café. »");
 
 // The chosen level survives a visit: the Worker ignores unknown ones, the page restores it.
 disk.set("camille.level", "b1");
