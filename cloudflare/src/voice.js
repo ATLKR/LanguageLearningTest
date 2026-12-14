@@ -87,8 +87,15 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     emit({ type: "thinking", active: true });
     try {
       const recent = frames.filter(f => Date.now() - f.at < 5000).map(f => f.data);
-      const result = await understand({ key, instructions: teacher, audio: btoa(audio), frames: recent,
+      const ask = () => understand({ key, instructions: teacher, audio: btoa(audio), frames: recent,
         mode, history, signal: current.signal });
+      let result;
+      try { result = await ask(); }
+      catch (error) {
+        // A dropped connection should cost the learner one retry, not the whole turn.
+        if (closed || request !== current || current.signal.aborted || !error?.retryable) throw error;
+        result = await ask();
+      }
       if (closed || request !== current) return;
       setMode(result.mode);
       caption("user", result.transcript);

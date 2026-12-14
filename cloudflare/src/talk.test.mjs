@@ -457,3 +457,21 @@ test("misaligned PCM is rejected before upstream forwarding", async t => {
   assert.equal(finish.mock.callCount(), 1);
   assert.equal(client.sent.at(-1).type, "error");
 });
+
+test("a dropped analysis connection costs one retry, not the learner's turn", async t => {
+  let calls = 0
+  const flaky = () => ++calls === 1 ? Promise.reject(new TypeError("network")) : Response.json({
+    status: "completed", output: [{ type: "function_call", name: "teach", call_id: "reply",
+      arguments: JSON.stringify({ mode: "conversation", transcript: "Salut", speech: "Bonjour !",
+        expression: "smile", gesture: "wave" }) }],
+  })
+  const { client, upstream, turns } = await connect(t, null, "openai", true, flaky)
+  client.push({ type: "speech" })
+  client.push(new ArrayBuffer(1280))
+  client.push({ type: "pause" })
+  await tick()
+  await tick()
+  assert.equal(turns.length, 2)
+  assert.ok(!client.sent.some(m => m.failedTurn))
+  assert.ok(upstream.sent.some(m => m.type === "session.instructions.append"))
+})

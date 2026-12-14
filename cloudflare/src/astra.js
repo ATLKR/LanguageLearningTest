@@ -26,7 +26,10 @@ function linksFor(output) {
   return links;
 }
 
-export class AstraError extends Error {}
+export class AstraError extends Error {
+  // A dropped connection or upstream 5xx deserves one retry; a quota or output fault does not.
+  constructor(message, retryable = false) { super(message); this.retryable = retryable }
+}
 
 export async function understand({ key, instructions, history, audio, frames, mode, signal }) {
   // Reuse the stable prompt and recent transcript boundaries. Each raw media clip is used once.
@@ -87,7 +90,7 @@ export async function understand({ key, instructions, history, audio, frames, mo
   } catch {
     if (!signal?.aborted) {
       record(res ? "decode" : "fetch");
-      throw new AstraError("Astra 응답을 받지 못했어요.");
+      throw new AstraError("Astra 응답을 받지 못했어요.", true);
     }
   }
   if (signal?.aborted) {
@@ -99,7 +102,7 @@ export async function understand({ key, instructions, history, audio, frames, mo
     if (["insufficient_quota", "credit_balance_exhausted"].includes(body?.error?.code)) {
       throw new AstraError("OpenAI API 잔액 또는 할당량을 확인하세요.");
     }
-    throw new AstraError("Astra가 이번 발화를 처리하지 못했어요.");
+    throw new AstraError("Astra가 이번 발화를 처리하지 못했어요.", res.status >= 500 || res.status === 429);
   }
   try {
     const calls = body.output.filter(x => x.type === "function_call");
