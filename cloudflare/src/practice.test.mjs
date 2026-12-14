@@ -1527,6 +1527,12 @@ vm.runInContext("restoreTalk()", browser);
 assert.equal(disk.get("camille.talk"), undefined);
 assert.equal(ui.keepTalk.checked, false);
 
+// A whole number of minutes does not need a zero-seconds tail.
+assert.equal(vm.runInContext("recapText({ ms: 300000, turns: 4, level: 'b1' })", browser),
+  "지난 수업 · B1 · 5분 · 4번 주고받음");
+assert.equal(vm.runInContext("recapText({ ms: 305000 })", browser), "지난 수업 · 5분 5초");
+assert.equal(vm.runInContext("recapText({ ms: 45000 })", browser), "지난 수업 · 45초");
+
 // Past calls are listed once there is more than one to list.
 const day = date => new Date(2026, 11, date, 12).getTime();
 disk.set("camille.recap", JSON.stringify([
@@ -1584,4 +1590,4 @@ assert.equal(ui.recap.hidden, true);
 disk.set("camille.recap", JSON.stringify([{ at: Date.now() - 60000, ms: 60000, turns: 2 }]));
 showRecap();
 assert.equal(ui.recap.hidden, false);
-assert.match(ui.recap.textContent, /^지난 수업 · 1분 0초 · 2번 주고받음$/);
+assert.match(ui.recap.textContent, /^지난 수업 · 1분 · 2번 주고받음$/);

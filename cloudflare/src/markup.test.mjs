@@ -1,0 +1,27 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+// The page is driven by getElementById, so a renamed or misspelt id kills a
+// feature without an error. These checks are static and cost nothing to run.
+const read = name => readFileSync(new URL("../public/practice/" + name, import.meta.url), "utf8");
+const html = read("index.html");
+const live = read("live.js");
+
+const all = [...html.matchAll(/ id="([\w-]+)"/g)].map(([, id]) => id);
+const ids = new Set(all);
+assert.deepEqual(all.filter((id, at) => all.indexOf(id) !== at), [], "duplicate ids");
+
+const used = [...new Set([...live.matchAll(/\$\('([\w-]+)'\)/g)].map(([, id]) => id))];
+assert.deepEqual(used.filter(id => !ids.has(id)), [], "ids live.js reaches for that the page lacks");
+
+for (const [, name, value] of html.matchAll(/(aria-controls|aria-describedby|aria-labelledby)="([^"]+)"/g)) {
+  assert.deepEqual(value.split(/\s+/).filter(id => !ids.has(id)), [], name + " points at a missing element");
+}
+
+for (const [, attrs, text] of html.matchAll(/<button([^>]*)>([\s\S]*?)<\/button>/g)) {
+  assert.ok(/\baria-label=/.test(attrs) || /[^<\s]/.test(text), "a button has no name: " + attrs.trim());
+}
+for (const [, attrs] of html.matchAll(/<img([^>]*)>/g)) {
+  assert.ok(/\balt=/.test(attrs), "an image has no alt: " + attrs.trim());
+}
+

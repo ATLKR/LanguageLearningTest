@@ -184,7 +184,7 @@ function recapText({ ms = 0, turns = 0, line = '', said = '', phrases = [], leve
   const kept = Array.isArray(phrases) && phrases.length
     ? '\n표현: ' + phrases.map(phrase => '« ' + phrase + ' »').join(' · ') : ''
   return (justNow ? '방금 마친 수업' : '지난 수업') + ' · ' + (levelNames[at] ? levelNames[at] + ' · ' : '') +
-    (minutes ? minutes + '분 ' + seconds + '초' : seconds + '초') +
+    (minutes ? minutes + '분' + (seconds ? ' ' + seconds + '초' : '') : seconds + '초') +
     (turns ? ' · ' + turns + '번 주고받음' : '') + (line ? '\nCamille: « ' + line + ' »' : '') +
     (said ? '\n나: « ' + said + ' »' : '') + kept
 }
