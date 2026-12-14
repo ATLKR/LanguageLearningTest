@@ -968,7 +968,11 @@ function draw(s, recovered) {
       const shape = mouth(s.bins, s.ctx.sampleRate / s.meter.fftSize)
       // Band share sees only low vowels; F1 lifts /e/, /o/ and the schwa without
       // opening the close ones. A hiss reports no voice and contributes nothing.
-      vowel = Math.max(shape.open, f1Open(s.pcm, s.ctx.sampleRate) * shape.voice)
+      const measured = Math.max(shape.open, f1Open(s.pcm, s.ctx.sampleRate) * shape.voice)
+      // Half a frame of memory. A one-frame vowel spike moved the jaw .61 of its
+      // travel in 40 ms on "fr-s"; blending cuts the largest step to .53 without
+      // changing the mean opening.
+      vowel = s.vowel = (s.vowel ?? measured) * .5 + measured * .5
       bright = shape.bright
       voiced = shape.voice
     }
