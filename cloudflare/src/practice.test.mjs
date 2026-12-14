@@ -1437,23 +1437,28 @@ assert.equal(f1Open(new Float32Array(120), 48000), 0, "a window too short to res
 
 // A finished lesson leaves one short line for the next visit.
 const recapText = vm.runInContext("recapText", browser);
+const recapPhrases = vm.runInContext("recapPhrases", browser);
+const q = text => "«\u00A0" + text + "\u00A0»";
 assert.equal(recapText({ ms: 252000, turns: 12, line: "Ah, la Bretagne !", level: "b1" }),
-  "지난 수업 · B1 · 4분 12초 · 12번 주고받음\nCamille: « Ah, la Bretagne ! »");
+  "지난 수업 · B1 · 4분 12초 · 12번 주고받음\nCamille: " + q("Ah, la Bretagne !"));
 assert.equal(recapText({ ms: 41000 }), "지난 수업 · 41초");
 assert.equal(recapText({ ms: 41000, level: "zz" }), "지난 수업 · 41초");
 assert.equal(recapText({ ms: 252000, turns: 12, line: "Ah, la Bretagne !", said: "Je suis allé à Saint-Malo.", level: "b1" }, true),
-  "방금 마친 수업 · B1 · 4분 12초 · 12번 주고받음\nCamille: « Ah, la Bretagne ! »\n나: « Je suis allé à Saint-Malo. »");
-assert.equal(recapText({ ms: 41000, said: "Bonjour." }, true), "방금 마친 수업 · 41초\n나: « Bonjour. »");
-// A correction names the phrase she is teaching; the recap keeps those.
-assert.equal(recapText({ ms: 41000, phrases: ["une boulangerie", "s il vous plaît"] }, true),
-  "방금 마친 수업 · 41초\n표현: « une boulangerie » · « s il vous plaît »");
-assert.equal(recapText({ ms: 41000, phrases: [] }), "지난 수업 · 41초");
-assert.equal(recapText({ ms: 41000, phrases: "nope" }), "지난 수업 · 41초");
+  "방금 마친 수업 · B1 · 4분 12초 · 12번 주고받음\nCamille: " + q("Ah, la Bretagne !") + "\n나: " + q("Je suis allé à Saint-Malo."));
+assert.equal(recapText({ ms: 41000, said: "Bonjour." }, true), "방금 마친 수업 · 41초\n나: " + q("Bonjour."));
+// A correction names the phrase she is teaching; those get their own list.
+assert.equal(JSON.stringify(recapPhrases(["une boulangerie", "s il vous plaît"])), JSON.stringify(["une boulangerie", "s il vous plaît"]));
+assert.equal(JSON.stringify(recapPhrases(["  ", "", "une boulangerie"])), JSON.stringify(["une boulangerie"]));
+assert.equal(JSON.stringify(recapPhrases("nope")), "[]");
+assert.equal(JSON.stringify(recapPhrases(undefined)), "[]");
+assert.equal(JSON.stringify(recapPhrases(["a", "b", "c", "d", "e", "f"])), JSON.stringify(["a", "b", "c", "d"]));
 const saveRecap = vm.runInContext("saveRecap", browser);
 disk.delete("camille.recap");
 saveRecap({ at: Date.now(), ms: 41000, turns: 3, line: "Bonjour !" });
 assert.equal(ui.recap.hidden, false);
-assert.equal(ui.recap.textContent, "방금 마친 수업 · 41초 · 3번 주고받음\nCamille: « Bonjour ! »");
+assert.equal(ui.recapLines.textContent, "방금 마친 수업 · 41초 · 3번 주고받음\nCamille: " + q("Bonjour !"));
+assert.equal(ui.recapLabel.hidden, true);
+assert.equal(ui.recapPhrases.textContent, "");
 assert.equal(JSON.parse(disk.get("camille.recap")).length, 1);
 assert.deepEqual(JSON.parse(disk.get("camille.recap"))[0].line, "Bonjour !");
 // Only the five most recent lessons are kept.
@@ -1471,10 +1476,10 @@ ui.finish.onclick();
 const finished = JSON.parse(disk.get("camille.recap")).at(-1);
 assert.equal(finished.said, "Je voudrais un café.");
 assert.equal(finished.line, "Très bien !");
-const recapLines = ui.recap.textContent.split("\n");
+const recapLines = ui.recapLines.textContent.split("\n");
 assert.match(recapLines[0], /^방금 마친 수업 · (?:\S+ · )?0초/);
-assert.equal(recapLines[1], "Camille: « Très bien ! »");
-assert.equal(recapLines[2], "나: « Je voudrais un café. »");
+assert.equal(recapLines[1], "Camille: " + q("Très bien !"));
+assert.equal(recapLines[2], "나: " + q("Je voudrais un café."));
 
 // Camille names the phrase in guillemets; it survives into the recap.
 disk.delete("camille.recap");
@@ -1485,7 +1490,9 @@ ws.emit("caption",{role:"tutor",text:"On dit plutôt « une boulangerie » et «
 ui.finish.onclick();
 const keptPhrases = JSON.parse(disk.get("camille.recap")).at(-1);
 assert.deepEqual(keptPhrases.phrases, ["une boulangerie", "s il vous plaît"]);
-assert.match(ui.recap.textContent, /\n표현: « une boulangerie » · « s il vous plaît »$/);
+assert.equal(ui.recapLabel.hidden, false);
+assert.equal(ui.recapLabel.textContent, "다시 쓸 표현");
+assert.equal(ui.recapPhrases.textContent, "· " + q("une boulangerie") + "\n· " + q("s il vous plaît"));
 
 // A transcript is opt-in: nothing is stored unless the learner asks for it.
 disk.delete("camille.talk");
@@ -1558,7 +1565,7 @@ assert.equal(ui.history.hidden, false);
 assert.equal(ui.historyCount.textContent, "2회");
 assert.equal(ui.recapList.textContent, [
   label(older[1]) + " · B1 · 15분 · 12번 주고받음",
-  label(older[0]) + " · B1 · 10분 · 8번 주고받음 · « une boulangerie »",
+  label(older[0]) + " · B1 · 10분 · 8번 주고받음 · " + q("une boulangerie"),
 ].join("\n"));
 // One call is already the recap line, so the list stays folded.
 disk.set("camille.recap", JSON.stringify([{ at: back(1), ms: 300000, turns: 4 }]));
@@ -1613,7 +1620,7 @@ assert.equal(ui.recap.hidden, true);
 disk.set("camille.recap", JSON.stringify([{ at: Date.now() - 60000, ms: 60000, turns: 2 }]));
 showRecap();
 assert.equal(ui.recap.hidden, false);
-assert.match(ui.recap.textContent, /^지난 수업 · 1분 · 2번 주고받음$/);
+assert.match(ui.recapLines.textContent, /^지난 수업 · 1분 · 2번 주고받음$/);
 
 // The tab strip is the only thing a learner sees after switching windows, so it
 // says what the call is doing.

@@ -183,14 +183,23 @@ if (window.WebGLRenderingContext) {
 // A finished lesson leaves one short line behind, so the next visit starts from it.
 // A lesson you just left is not "지난 수업", and your own last sentence is the
 // part worth re-reading, so both get their own line.
-function recapText({ ms = 0, turns = 0, line = '', said = '', phrases = [], level: at } = {}, justNow = false) {
+// French puts a space inside the guillemets, and a non-breaking one stops the
+// closing mark from landing alone at the end of a wrapped line.
+const quote = text => '«\u00A0' + text + '\u00A0»'
+
+function recapText({ ms = 0, turns = 0, line = '', said = '', level: at } = {}, justNow = false) {
   const minutes = Math.floor(ms / 60000), seconds = Math.round(ms / 1000) % 60
-  const kept = Array.isArray(phrases) && phrases.length
-    ? '\n표현: ' + phrases.map(phrase => '« ' + phrase + ' »').join(' · ') : ''
   return (justNow ? '방금 마친 수업' : '지난 수업') + ' · ' + (levelNames[at] ? levelNames[at] + ' · ' : '') +
     (minutes ? minutes + '분' + (seconds ? ' ' + seconds + '초' : '') : seconds + '초') +
-    (turns ? ' · ' + turns + '번 주고받음' : '') + (line ? '\nCamille: « ' + line + ' »' : '') +
-    (said ? '\n나: « ' + said + ' »' : '') + kept
+    (turns ? ' · ' + turns + '번 주고받음' : '') + (line ? '\nCamille: ' + quote(line) : '') +
+    (said ? '\n나: ' + quote(said) : '')
+}
+
+// Camille names the phrase she is teaching in guillemets. Those are the lines
+// worth practising again, so they get a list of their own instead of one long line.
+function recapPhrases(list) {
+  return Array.isArray(list)
+    ? list.filter(phrase => typeof phrase === 'string' && phrase.trim()).slice(0, 4) : []
 }
 
 // A lesson transcript is opt-in: the privacy note promises the conversation is
@@ -250,7 +259,11 @@ function showRecap(entry, justNow = false) {
   }
   if (!recapFresh(latest)) latest = undefined
   $('recap').hidden = !latest
-  $('recap').textContent = latest ? recapText(latest, justNow) : ''
+  $('recapLines').textContent = latest ? recapText(latest, justNow) : ''
+  const phrases = latest ? recapPhrases(latest.phrases) : []
+  $('recapLabel').hidden = !phrases.length
+  $('recapLabel').textContent = phrases.length ? '다시 쓸 표현' : ''
+  $('recapPhrases').textContent = phrases.map(phrase => '· ' + quote(phrase)).join('\n')
   showHistory(!!latest)
 }
 
@@ -265,7 +278,7 @@ function historyLine(entry) {
   const parts = [when, levelNames[entry?.level] || '',
     Math.max(1, Math.round(Number(entry?.ms || 0) / 60000)) + '분']
   if (Number(entry?.turns)) parts.push(entry.turns + '번 주고받음')
-  if (Array.isArray(entry?.phrases) && entry.phrases[0]) parts.push('« ' + entry.phrases[0] + ' »')
+  if (Array.isArray(entry?.phrases) && entry.phrases[0]) parts.push(quote(entry.phrases[0]))
   return parts.filter(Boolean).join(' · ')
 }
 
