@@ -272,7 +272,12 @@ export async function createCamille(canvas) {
       const relaxed = silent ? move*attention*(1-smile)*(1-gasp) : 0
       // Without the GPU the mouth follows the meter, but a spread vowel barely
       // drops the jaw while an open one does, so the low band scales the opening.
-      jaw = gpu ? gpu[0]/255 : damp(jaw,speaking ? Math.min(1,(.18+.82*vowel)*2*volume) : gasp,26,dt)
+      if (gpu) jaw = gpu[0]/255
+      else {
+        const openTo = speaking ? Math.min(1,(.18+.82*vowel)*2*volume) : gasp
+        // Lips meet faster than they part, so a bilabial stop closes the mouth.
+        jaw = damp(jaw,openTo,openTo < jaw ? 44 : 26,dt)
+      }
       // Rounding is the other axis: a dark spectrum is a rounded /u/, a bright one
       // a spread /i/, and an open /a/ lands in between without either extreme.
       round = damp(round,speaking ? jaw*(.55-spread)*1.8 : 0,19,dt)

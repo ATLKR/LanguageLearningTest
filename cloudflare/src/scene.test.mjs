@@ -322,3 +322,26 @@ await pose(sign,true)
 const fixed = wrist
 await pose({...sign,userVoice:.4,speaking:true,volume:.8},true)
 assert.deepEqual(wrist,fixed)
+
+// A bilabial stop has to close the lips, so a quiet frame shuts them faster than
+// a loud frame opens them. Both runs use the same 80 ms window.
+{
+  const aperture = () => face.getY(13) - face.getY(14)
+  const run = async steps => {
+    const scene = await createCamille({ clientHeight:480 })
+    globalThis.performance = { now:() => 0 }
+    globalThis.matchMedia = () => ({ matches:false })
+    let now = 0
+    globalThis.performance = { now: () => now }
+    for (const step of steps) { now += 40; scene.update(step) }
+    return aperture()
+  }
+  const loud = { speaking:true, listening:false, volume:.9, vowel:1, spread:.4, userVoice:0 }
+  const quiet = { speaking:false, listening:false, volume:.9, vowel:1, spread:.4, userVoice:0 }
+  const wide = await run(Array(10).fill(loud))
+  const shut = await run([...Array(10).fill(loud), ...Array(2).fill(quiet)])
+  const opened = await run(Array(2).fill(loud))
+  // A shared damping rate would leave ~13% of the aperture; closing in 80 ms leaves ~3%.
+  assert.ok(shut < wide * .05, `two quiet frames left ${Math.round(shut)} of ${Math.round(wide)}`)
+  assert.ok(opened > wide * .6, `two loud frames reached only ${Math.round(opened)} of ${Math.round(wide)}`)
+}
