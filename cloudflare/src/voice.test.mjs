@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { openVoice } from "./voice.js";
-import { levelNote } from "./teacher.js";
+import { levelNote, teacher } from "./teacher.js";
 import { describeStatus } from "./voice.js";
 
 function endpoint() {
@@ -36,6 +36,11 @@ function service(t, speech = "Très bien !", expression = "neutral") {
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+// The avatar cannot pucker for /y/, so the tutor has to describe the shape.
+test("the prompt names the lip shape it cannot show", () => {
+  assert.match(teacher, /tu는 입술을 동그랗게 하고 혀는 앞으로/);
+});
 
 test("GPT-Live receives only paced silence and Astra's readout, even when the microphone is open", async t => {
   const { connect, sent, events, incoming, socket, requests, emit } = service(t);
