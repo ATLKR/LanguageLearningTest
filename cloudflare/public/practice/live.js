@@ -258,6 +258,20 @@ function restoreTalk() {
 const quoted = text => [...String(text).matchAll(/«\s*([^»]{2,60}?)\s*»/g)]
   .map(match => match[1].replace(/\s+/g, ' ').trim())
 
+// How the last seven days went, in one line. Calls kept for the history list are
+// the same ones counted here, so the two never disagree.
+function weekSummary(list, now = Date.now()) {
+  const week = Array.isArray(list) ? list.filter(entry =>
+    entry && Number(entry.ms) > 0 && now - Number(entry.at || 0) < 7 * 24 * 60 * 60 * 1000) : []
+  if (!week.length) return ''
+  const minutes = Math.max(1, Math.round(week.reduce((sum, entry) => sum + Number(entry.ms), 0) / 60000))
+  const shares = week.map(entry => Number(entry.share)).filter(share => share > 0)
+  const average = shares.length
+    ? ' · 평균 ' + Math.min(99, Math.max(1, Math.round(shares.reduce((a, b) => a + b, 0) / shares.length))) + '% 말함'
+    : ''
+  return '이번 주 ' + week.length + '번 · ' + minutes + '분' + average
+}
+
 // A lesson from last month is history, not a reminder.
 const recapFresh = entry => !!entry && Date.now() - (entry.at || 0) < 7 * 24 * 60 * 60 * 1000
 
@@ -268,6 +282,11 @@ function showRecap(entry, justNow = false) {
   }
   if (!recapFresh(latest)) latest = undefined
   $('recap').hidden = !latest
+  let kept = []
+  try { kept = JSON.parse(localStorage.getItem(recapKey)) || [] } catch { kept = [] }
+  const week = latest ? weekSummary(kept) : ''
+  $('week').hidden = !week
+  $('week').textContent = week
   $('recapLines').textContent = latest ? recapText(latest, justNow) : ''
   const phrases = latest ? recapPhrases(latest.phrases) : []
   $('recapLabel').hidden = !phrases.length

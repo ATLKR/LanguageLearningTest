@@ -68,6 +68,8 @@ main:has(#practice:not([hidden])) #clock { display: flex }
    said in ink, and the phrases worth reusing as a short list of their own. */
 #recap { margin: 0 0 12px; padding-top: 10px; border-top: 1px solid var(--line); font-size: .88rem }
 #recapLines { white-space: pre-line; color: var(--muted) }
+/* One line for the week, so five calls read as a habit rather than a list. */
+#week { color: var(--teal); font-weight: 600 }
 #recapLabel { margin: 10px 0 3px; color: var(--muted); font-size: .78rem; font-weight: 600 }
 #recapPhrases { white-space: pre-line; color: var(--ink); font-weight: 550;
   padding-left: 10px; border-left: 2px solid var(--line) }

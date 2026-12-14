@@ -1579,6 +1579,31 @@ assert.equal(vm.runInContext("talkShare(20, 19980)", browser), 1);
 // A call under a minute is seconds, not a rounded-up minute.
 assert.equal(vm.runInContext("historyLine({ ms: 45000 })", browser), "45초");
 assert.equal(vm.runInContext("historyLine({ ms: 90000 })", browser), "2분");
+// The week line counts only the last seven days and only calls that lasted.
+assert.equal(vm.runInContext(`(() => {
+  const day = 86400000, now = 5000000000000;
+  return weekSummary([
+    { at: now - day, ms: 600000, share: 40 },
+    { at: now - 3 * day, ms: 1200000, share: 50 },
+    { at: now - 9 * day, ms: 600000, share: 90 },
+    { at: now - 2 * day, ms: 0, share: 30 },
+  ], now);
+})()`, browser), "이번 주 2번 · 30분 · 평균 45% 말함");
+assert.equal(vm.runInContext("weekSummary([{ at: 4999999999000, ms: 60000 }], 5000000000000)", browser),
+  "이번 주 1번 · 1분");
+assert.equal(vm.runInContext("weekSummary([], 5000000000000)", browser), "");
+assert.equal(vm.runInContext("weekSummary(undefined, 5000000000000)", browser), "");
+// A single call cannot claim the whole week's talking either.
+assert.equal(vm.runInContext("weekSummary([{ at: 4999999999000, ms: 60000, share: 100 }], 5000000000000)", browser),
+  "이번 주 1번 · 1분 · 평균 99% 말함");
+// The page prints that line above the last call, from the same stored list.
+disk.set("camille.recap", JSON.stringify([
+  { at: Date.now() - 3600000, ms: 600000, share: 50, level: "b1", line: "Très bien." },
+]));
+vm.runInContext("showRecap()", browser);
+assert.equal(ui.week.hidden, false);
+assert.equal(ui.week.textContent, "이번 주 1번 · 10분 · 평균 50% 말함");
+disk.delete("camille.recap");
 
 // Past calls are listed once there is more than one to list.
 const back = days => {
