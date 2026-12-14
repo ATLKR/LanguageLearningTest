@@ -1545,6 +1545,8 @@ assert.equal(ui.recapList.textContent, [
 disk.set("camille.recap", JSON.stringify([{ at: day(14), ms: 300000, turns: 4 }]));
 vm.runInContext("showRecap()", browser);
 assert.equal(ui.history.hidden, true);
+// A stored call without a date still reads as one line.
+assert.equal(vm.runInContext("historyLine({ ms: 60000 })", browser), "1분");
 
 // The chosen level survives a visit: the Worker ignores unknown ones, the page restores it.
 disk.set("camille.level", "b1");

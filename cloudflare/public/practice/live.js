@@ -254,13 +254,13 @@ function showRecap(entry, justNow = false) {
 // a returning learner actually has: how often did I practise, and what came up?
 function historyLine(entry) {
   const at = new Date(Number(entry?.at) || 0)
+  // An entry can arrive without a date; a leading separator would look broken.
   const when = Number.isFinite(at.getTime()) && at.getTime()
     ? (at.getMonth() + 1) + '월 ' + at.getDate() + '일' : ''
-  const minutes = Math.max(1, Math.round(Number(entry?.ms || 0) / 60000))
-  const turns = Number(entry?.turns) ? ' · ' + entry.turns + '번 주고받음' : ''
-  const phrase = Array.isArray(entry?.phrases) && entry.phrases[0]
-    ? ' · « ' + entry.phrases[0] + ' »' : ''
-  return when + ' · ' + minutes + '분' + turns + phrase
+  const parts = [when, Math.max(1, Math.round(Number(entry?.ms || 0) / 60000)) + '분']
+  if (Number(entry?.turns)) parts.push(entry.turns + '번 주고받음')
+  if (Array.isArray(entry?.phrases) && entry.phrases[0]) parts.push('« ' + entry.phrases[0] + ' »')
+  return parts.filter(Boolean).join(' · ')
 }
 
 function showHistory() {
