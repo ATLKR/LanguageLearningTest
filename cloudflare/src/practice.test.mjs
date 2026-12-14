@@ -1605,6 +1605,10 @@ assert.equal(ui.historyCount.textContent, "2회");
 // A stored call without a date still reads as one line.
 assert.equal(vm.runInContext("historyLine({ ms: 60000 })", browser), "1분");
 assert.equal(vm.runInContext("historyLine({ ms: 60000, level: 'b2' })", browser), "B2–C1 · 1분");
+// Each row keeps the share so five calls read as a trend, not five separate facts.
+assert.equal(vm.runInContext("historyLine({ ms: 1320000, turns: 23, share: 38 })", browser),
+  "22분 · 23번 주고받음 · 38% 말함");
+assert.equal(vm.runInContext("historyLine({ ms: 60000, share: 0 })", browser), "1분");
 
 // The chosen level survives a visit: the Worker ignores unknown ones, the page restores it.
 disk.set("camille.level", "b1");

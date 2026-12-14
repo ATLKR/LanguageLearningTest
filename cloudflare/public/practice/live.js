@@ -286,6 +286,8 @@ function historyLine(entry) {
   const parts = [when, levelNames[entry?.level] || '',
     Math.max(1, Math.round(Number(entry?.ms || 0) / 60000)) + '분']
   if (Number(entry?.turns)) parts.push(entry.turns + '번 주고받음')
+  // One call says little; five in a row show whether the learner talks more.
+  if (Number(entry?.share) > 0) parts.push(entry.share + '% 말함')
   if (Array.isArray(entry?.phrases) && entry.phrases[0]) parts.push(quote(entry.phrases[0]))
   return parts.filter(Boolean).join(' · ')
 }
