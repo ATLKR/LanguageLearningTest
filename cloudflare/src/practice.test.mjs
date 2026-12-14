@@ -48,9 +48,10 @@ class WebSocket {
   emit(type, payload) { this.onmessage({ data:JSON.stringify({ type, ...payload }) }); }
   close() {}
 }
-const events = {}, storage = new Map();
+const events = {}, storage = new Map(), disk = new Map();
 const browser = vm.createContext({
   crypto, sessionStorage:{setItem:(k,v) => storage.set(k,v), getItem:k => storage.get(k), removeItem:k => storage.delete(k)},
+  localStorage:{setItem:(k,v) => disk.set(k,v), getItem:k => disk.get(k), removeItem:k => disk.delete(k)},
   AudioContext, WebSocket, URL, Blob, TextEncoder, atob, performance, location:{href:"https://example.com/", protocol:"https:"},
   AudioWorkletNode:class { port = port = {postMessage:noop}; connect() {} },
   document:{ getElementById:id => ui[id], querySelector:() => provider, querySelectorAll:() => [provider],
@@ -1309,3 +1310,19 @@ assert.ok(open.open > .8);
 assert.ok(spread.open < .2);
 assert.ok(rounded.open < .2);
 assert.ok(spread.bright > open.bright && open.bright > rounded.bright);
+
+// A finished lesson leaves one short line for the next visit.
+const recapText = vm.runInContext("recapText", browser);
+assert.equal(recapText({ ms: 252000, turns: 12, line: "Ah, la Bretagne !" }),
+  "지난 수업 · 4분 12초 · 12번 주고받음\nCamille: « Ah, la Bretagne ! »");
+assert.equal(recapText({ ms: 41000 }), "지난 수업 · 41초");
+const saveRecap = vm.runInContext("saveRecap", browser);
+disk.delete("camille.recap");
+saveRecap({ at: 1, ms: 41000, turns: 3, line: "Bonjour !" });
+assert.equal(ui.recap.hidden, false);
+assert.equal(ui.recap.textContent, "지난 수업 · 41초 · 3번 주고받음\nCamille: « Bonjour ! »");
+assert.equal(JSON.parse(disk.get("camille.recap")).length, 1);
+assert.deepEqual(JSON.parse(disk.get("camille.recap"))[0].line, "Bonjour !");
+// Only the five most recent lessons are kept.
+for (let i = 0; i < 7; i++) saveRecap({ at: i, ms: 60000 });
+assert.equal(JSON.parse(disk.get("camille.recap")).length, 5);

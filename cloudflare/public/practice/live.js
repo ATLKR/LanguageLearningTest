@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id)
 const status = text => { $('status').textContent = text }
 const choice = () => document.querySelector('input[name=model]:checked')
 let active, parked, scene, preview, speed = 1, gpuReady = false
-const roomKey = 'camille.room'
+const roomKey = 'camille.room', recapKey = 'camille.recap'
 
 // The fallback face has no phonemes, so two weighed bands stand in for what the
 // ear hears: the share of low energy that sits near an open /a/ (F1 around
@@ -42,6 +42,32 @@ if (window.WebGLRenderingContext) {
     }).catch(fallback)
   $('camille3d').addEventListener('webglcontextlost', fallback)
   window.addEventListener('pagehide', event => { if (!event.persisted) fallback() })
+}
+
+// A finished lesson leaves one short line behind, so the next visit starts from it.
+function recapText({ ms = 0, turns = 0, line = '' } = {}) {
+  const minutes = Math.floor(ms / 60000), seconds = Math.round(ms / 1000) % 60
+  return '지난 수업 · ' + (minutes ? minutes + '분 ' + seconds + '초' : seconds + '초') +
+    (turns ? ' · ' + turns + '번 주고받음' : '') + (line ? '\nCamille: « ' + line + ' »' : '')
+}
+
+function showRecap(entry) {
+  let latest = entry
+  if (!latest) {
+    try { latest = (JSON.parse(localStorage.getItem(recapKey)) || []).at(-1) } catch { latest = undefined }
+  }
+  $('recap').hidden = !latest
+  $('recap').textContent = latest ? recapText(latest) : ''
+}
+
+function saveRecap(entry) {
+  let all = []
+  try { all = JSON.parse(localStorage.getItem(recapKey)) || [] } catch { all = [] }
+  if (!Array.isArray(all)) all = []
+  all.push(entry)
+  const kept = all.slice(-5)
+  try { localStorage.setItem(recapKey, JSON.stringify(kept)) } catch { /* Storage is optional. */ }
+  showRecap(entry)
 }
 
 function update() {
@@ -130,6 +156,7 @@ $('sample').onchange = () => {
   clearCheckResult()
   update()
 }
+showRecap()
 loadOptions()
 
 const connections = {
@@ -265,6 +292,10 @@ function stop(message, replaced = false) {
   }
   clearTimeout(s.retry)
   parked = null
+  if (!s.check && s.started) {
+    saveRecap({ at: Date.now(), ms: performance.now() - s.started, turns: s.turns || 0,
+      line: ($('tutor').textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140) })
+  }
   const offline = s.ws?.readyState !== WebSocket.OPEN
   if (active) disconnect(s, 'stop')
   if (s.room) {
@@ -1063,6 +1094,7 @@ function receive(s, msg) {
       break
     }
     case 'end':
+      s.turns = (s.turns || 0) + 1
       if (!s.sources.size) clearOverlap(s)
       s.nextUser = s.nextTutor = !!$('tutor').textContent
       s.pendingCue = null
