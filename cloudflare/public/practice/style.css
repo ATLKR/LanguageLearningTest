@@ -196,6 +196,9 @@ summary, .logout { padding-block: 9px }
   overscroll-behavior: contain;
   text-align: center;
   scrollbar-width: thin;
+  /* A line scrolled under the top edge fades instead of being cut in half. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
 }
 #captions[aria-hidden=true] { visibility: hidden }
 #user { color: var(--muted); margin: 5px 0; font-size: .95rem }

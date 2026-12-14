@@ -101,6 +101,8 @@ const audio = {data:btoa("\0".repeat(19200))};
 ws.emit("cue", {expression:"smile", gesture:"wave"});
 ws.emit("audio", {...audio,id:1});
 assert.equal(played.length, 1);
+// The notice belongs to the answer that raised it; the next audio restores the label.
+assert.equal(ui.avatarStatus.textContent, "Camille · GPU 립싱크 연결됨");
 ws.emit("audio", {...audio,id:2});
 ws.emit("frames", {id:2, frames:[btoa("a"),btoa("b")], fps:25});
 ctx.currentTime = played[1].at;

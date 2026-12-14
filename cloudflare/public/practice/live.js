@@ -970,6 +970,7 @@ function receive(s, msg) {
       if (s.gpu || s.rate) {
         $('avatarStatus').hidden = false
         $('avatarStatus').textContent = msg.message
+        s.notice = true
       } else status(msg.message)
       if (msg.gpu === false) {
         s.gpu = false
@@ -988,6 +989,7 @@ function receive(s, msg) {
       s.started ??= performance.now()
       s.timer = setInterval(() => clock(Math.floor((performance.now()-s.started)/1000)), 1000)
       if (s.gpu) $('avatarStatus').textContent = 'Camille · GPU 립싱크 연결됨'
+      s.notice = false
       if (s.check) return runCheck(s)
       audioReady(s)
       break
@@ -1020,6 +1022,12 @@ function receive(s, msg) {
     }
     case 'audio': {
       s.greeted = true
+      // A notice explains the answer that raised it, so the next one clears it.
+      if (s.notice) {
+        s.notice = false
+        $('avatarStatus').hidden = !s.gpu
+        $('avatarStatus').textContent = s.gpu ? 'Camille · GPU 립싱크 연결됨' : ''
+      }
       if (s.skipTurn || now < s.quietUntil || soundBlocked(s)) break
       const arrival = s.check && !s.check.first ? performance.now() : null
       const bytes = atob(msg.data)
