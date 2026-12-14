@@ -121,11 +121,13 @@ merely not written. With it on, `src/memory.js` stores the last twelve messages
 last 60 lines in `localStorage`. No subject means no key, so a missing `sub` fails
 closed instead of reading a shared one.
 
-Both parameters are in the router's allow-list. That list rejects anything else on
-purpose, and it once held only the first five keys: every real socket was answered
-`400` because the page also sends these two. `src/router.test.mjs` now signs a
-session cookie and checks the page's own URLs, and it is the test that would have
-caught it.
+Both parameters are in `LIVE_PARAMS`, the router's allow-list, which rejects
+anything else on purpose. It once held only the first five keys, so every real
+socket was answered `400` because the page also sends these two. Two tests in
+`src/router.test.mjs` now hold that line: one signs a session cookie and pushes the
+page's own URLs through the real handler, the other reads the page's builder out of
+`public/practice/live.js` and fails if it ever sends a key the router would refuse.
+Both fail against the previous allow-list.
 
 ## Tests
 

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "../index.worker.js";
+import { readFile } from "node:fs/promises";
+import worker, { LIVE_PARAMS } from "../index.worker.js";
 
 // The first screen a returning learner sees is the portrait. It is a photograph
 // of a face that changes when the avatar does, so it is worth a day of cache;
@@ -136,5 +137,24 @@ test("a parameter the page never sends is still refused, and so is a bad value",
     assert.equal(res.status, 400, query);
     assert.deepEqual(await res.json(), { error: "invalid_options" }, query);
     assert.equal(sent.length, 0, query);
+  }
+});
+
+// The list here and the page's builder are two files that must agree. Reading the
+// page's own source is the only check that survives someone editing one of them.
+test("every key the page puts on the socket is one the router allows", async () => {
+  const source = await readFile(new URL("../public/practice/live.js", import.meta.url), "utf8");
+  const start = source.indexOf("new URL('/api/live'");
+  const end = source.indexOf("new WebSocket(url)", start);
+  assert.ok(start > 0 && end > start, "the socket builder moved");
+  const keys = [...source.slice(start, end).matchAll(/searchParams\.set\('([^']+)'/g)].map(m => m[1]);
+
+  // The page always names these on every connection; an empty or short list means
+  // the slice missed the builder rather than that the page stopped sending them.
+  for (const key of ["provider", "gpu", "continuous", "level", "memory"]) {
+    assert.ok(keys.includes(key), key + " is no longer sent");
+  }
+  for (const key of keys) {
+    assert.ok(LIVE_PARAMS.includes(key), key + " is sent by the page but not allowed by the router");
   }
 });

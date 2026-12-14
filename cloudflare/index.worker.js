@@ -8,6 +8,11 @@ const json = (data, status = 200) => Response.json(data, {
   status, headers: { "cache-control": "no-store" },
 });
 
+// Everything the practice page may put on a socket URL, and nothing else. Exported
+// because the page builds these keys by hand: a key added there and forgotten here
+// closes every lesson, which is exactly what happened once.
+export const LIVE_PARAMS = ["provider", "gpu", "continuous", "room", "resume", "level", "memory"];
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -101,16 +106,15 @@ export default {
     const gpu = params.get("gpu");
     const resume = params.has("resume");
     // The page sends its level and its record choice on every socket, and the
-    // Durable Object reads both, so they belong in the allow-list: refusing an
+    // Durable Object reads both, so they belong in LIVE_PARAMS: refusing an
     // unknown key is right, but refusing the page's own two would close the door
     // on every lesson. Both are still checked against their own values.
-    const allowed = ["provider", "gpu", "continuous", "room", "resume", "level", "memory"];
     if (!["gemini", "openai"].includes(provider) || !["0", "1"].includes(gpu) ||
         (resume && params.get("resume") !== "1") ||
         (params.has("level") && !["", "a1", "b1", "b2"].includes(params.get("level"))) ||
         (params.has("memory") && !["0", "1"].includes(params.get("memory"))) ||
         ((resume || room !== null) && (!validRoom || gpu !== "1" || params.get("continuous") !== "1")) ||
-        [...params.keys()].some(k => !allowed.includes(k) || params.getAll(k).length !== 1)) {
+        [...params.keys()].some(k => !LIVE_PARAMS.includes(k) || params.getAll(k).length !== 1)) {
       return json({ error: "invalid_options" }, 400);
     }
     // Resume can only bind to an existing owner session. Only a new allocation needs the grant.
