@@ -232,6 +232,9 @@ summary, .logout { padding-block: 9px }
   header, #clock { gap: 4px }
   h1 { font-size: 1.6rem }
   h1, #clock { white-space: nowrap }
+  /* Model names wrap mid-word in a half-width chip, so stack them instead. */
+  .options { grid-template-columns: 1fr }
+  .options.levels { grid-template-columns: repeat(3, 1fr) }
 }
 @media (max-width: 379px) {
   #lessonMode { font-size: .75rem; padding: 4px 7px }
