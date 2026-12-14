@@ -380,3 +380,32 @@ for (const [label, receipt, replies, expected] of [
     assert.deepEqual(state(), [null, 1, undefined]);
   });
 }
+
+// The voice session carries the signed-in subject, so Camille can only recall
+// the learner who is speaking now.
+test("an audio lesson reads memory for the signed-in subject", async t => {
+  const { lesson } = scenario(t, undefined, []);
+  const tasks = [];
+  lesson.ctx.waitUntil = task => tasks.push(task);
+  const read = [];
+  lesson.env.KV = { get: async key => { read.push(key); }, put: async () => {} };
+  globalThis.WebSocketPair = class {
+    constructor() {
+      const socket = Object.assign(new EventTarget(), {
+        readyState: 1, accept() {}, close() { this.readyState = 3; },
+        send() {}, push() {},
+      });
+      return [socket, socket];
+    }
+  };
+  t.after(() => { delete globalThis.WebSocketPair; });
+  t.mock.method(globalThis, "Response", function (_, init) { return init; });
+  const response = await lesson.fetch(new Request(
+    "https://example.test/api/live?continuous=1&provider=gemini",
+    { headers: { "x-lesson-sub": "alice@example.test" } }));
+  const client = response.webSocket;
+  t.after(() => client?.dispatchEvent(new Event("close")));
+  await Promise.all(tasks);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(read, ["memory:v2:alice%40example.test"]);
+});

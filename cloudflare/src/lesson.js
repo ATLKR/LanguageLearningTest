@@ -335,7 +335,7 @@ export class Lesson {
         status("음성 모델 연결 중");
         if (closed || !socket) return;
         voice = current;
-        current.cleanup = await talk(client, this.env, provider, holder, lost, continuous, send, level);
+        current.cleanup = await talk(client, this.env, provider, holder, lost, continuous, send, level, sub);
         if (closed || voice !== current) current.cleanup();
       } catch {
         send({ type: "error", message: "음성 연결을 준비하지 못했어요. 연결과 설정을 확인하세요." });

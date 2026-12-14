@@ -1642,6 +1642,8 @@ assert.equal(ui.micLevel.attributes?.["data-live"], undefined);
 assert.match(read("style.css"), /#micLevel \{ display: flex;[^}]*height: 0/);
 assert.match(read("style.css"), /main:has\(#practice:not\(\[hidden\]\)\) #micLevel \{ height: 12px/);
 assert.match(read("style.css"), /main:has\(#practice:not\(\[hidden\]\)\) #status \{ padding-bottom: 0/);
+// A 320x568 phone otherwise puts the mute and end buttons 26px below the fold.
+assert.match(read("style.css"), /@media \(max-width: 799px\) and \(max-height: 620px\) \{[^}]*#screen \{ width: min\(100%, 34svh\)/);
 assert.doesNotMatch(read("index.html"), /id="micLevel"[^>]*\shidden[ >]/);
 ui.gpu.checked = ui.balance.checked = false;
 ui.startMuted.checked = false;

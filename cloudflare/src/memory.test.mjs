@@ -34,17 +34,44 @@ test("a corrupt or hostile stored value never reaches the model", () => {
 });
 
 test("a missing, failing or absent KV store degrades to no memory", async () => {
-  assert.deepEqual(await loadMemory({}), []);
-  assert.deepEqual(await loadMemory({ KV: { get: async () => { throw Error("private"); } } }), []);
-  await saveMemory({}, [{ role: "user", content: "hi" }]);
+  assert.deepEqual(await loadMemory({}, "learner"), []);
+  assert.deepEqual(await loadMemory({ KV: { get: async () => { throw Error("private"); } } }, "learner"), []);
+  await saveMemory({}, "learner", [{ role: "user", content: "hi" }]);
   const stored = [];
   const env = { KV: { put: async (key, value, options) => stored.push([key, value, options]) } };
-  await saveMemory(env, []);
+  await saveMemory(env, "learner", []);
   assert.deepEqual(stored, []);
-  await saveMemory(env, [{ role: "user", content: "Bonjour" }, { role: "assistant", content: "Salut" }]);
-  assert.equal(stored[0][0], "memory:v1");
+  await saveMemory(env, "learner", [{ role: "user", content: "Bonjour" }, { role: "assistant", content: "Salut" }]);
+  assert.equal(stored[0][0], "memory:v2:learner");
   assert.equal(stored[0][2].expirationTtl, 14 * 24 * 60 * 60);
   assert.deepEqual(readMemory(stored[0][1]), [
     { role: "user", content: "Bonjour" }, { role: "assistant", content: "Salut" },
   ]);
+});
+
+// One deployment serves every account that can sign in: a single key would
+// open a lesson with a stranger's sentences.
+test("each learner reads and writes only their own key", async () => {
+  const store = new Map();
+  const env = { KV: {
+    get: async key => store.get(key),
+    put: async (key, value) => store.set(key, value),
+  } };
+  await saveMemory(env, "alice@example.test", [{ role: "user", content: "Je m'appelle Alice" }]);
+  await saveMemory(env, "bob@example.test", [{ role: "user", content: "Je m'appelle Bob" }]);
+  assert.deepEqual([...store.keys()].sort(), ["memory:v2:alice%40example.test", "memory:v2:bob%40example.test"]);
+  assert.deepEqual((await loadMemory(env, "alice@example.test")).map(m => m.content), ["Je m'appelle Alice"]);
+  assert.deepEqual((await loadMemory(env, "bob@example.test")).map(m => m.content), ["Je m'appelle Bob"]);
+  assert.deepEqual(await loadMemory(env, "carol@example.test"), []);
+});
+
+test("no subject means no memory, not a shared one", async () => {
+  const store = new Map([["memory:v1", JSON.stringify([{ role: "user", content: "old shared key" }])]]);
+  const env = { KV: {
+    get: async key => store.get(key),
+    put: async (key, value) => store.set(key, value),
+  } };
+  for (const sub of ["", "   ", null, undefined, 42]) assert.deepEqual(await loadMemory(env, sub), []);
+  await saveMemory(env, "", [{ role: "user", content: "Bonjour" }]);
+  assert.deepEqual([...store.keys()], ["memory:v1"]);
 });
