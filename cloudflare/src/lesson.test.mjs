@@ -199,7 +199,7 @@ for (const mode of ["stop during creation", "stop during setup", "setup failure"
 }
 
 for (const mode of ["resume", "detached ready", "renew detached", "expiry", "restart", "owner stop",
-  "undelivered response limit", "undelivered voice start", "legacy"]) {
+  "reply length cut", "undelivered voice start", "legacy"]) {
   test("GPU phone transport: " + mode, async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const spec = { accelerator: "T4", variant: "VARIANT_GPU", shape: "SHAPE_STANDARD" };
@@ -304,19 +304,19 @@ for (const mode of ["resume", "detached ready", "renew detached", "expiry", "res
       emit({ type: "audio", data: "AP8=" });
       assert.equal(fourth.sent.at(-1).type, "audio");
       fourth.push("stop");
-    } else if (mode === "undelivered response limit") {
+    } else if (mode === "reply length cut") {
       const phone = (await fetch(resume)).webSocket;
       await Promise.all(tasks);
       const emit = lesson.env.emit;
       phone.push("start");
       emit({ type: "audio", data: btoa("a".repeat(30 * 24000 * 2)) });
       assert.equal(phone.sent.at(-1).type, "audio");
-      const send = t.mock.method(phone, "send", () => { throw Error("offline"); });
       emit({ type: "audio", data: "AP8=" }); // One sample over the cap.
-      assert.equal((await fetch(resume)).status, 410);
-      emit({ type: "audio", data: "AP8=" });
+      // A phone that can still hear gets the story cut, not the lesson ended.
+      assert.equal((await fetch(resume)).status, 101);
       assert.equal(lesson.env.emit, emit);
-      assert.deepEqual(send.mock.calls.map(call => JSON.parse(call.arguments[0]).type), ["error"]);
+      assert.equal(phone.sent.at(-1).type, "interrupt");
+      assert.ok(phone.sent.some(message => message.type === "status" && /30초/.test(message.message)));
     } else if (mode === "owner stop") {
       assert.equal((await stop("other")).status, 410);
       assert.equal((await stop("owner")).status, 204);
@@ -330,6 +330,8 @@ for (const mode of ["resume", "detached ready", "renew detached", "expiry", "res
       await active.alarm();
     }
     await Promise.all(tasks);
+    // The cut phone kept its lesson, so there is nothing left to tear down.
+    if (mode === "reply length cut") return;
     assert.equal((await fetch(resume)).status, 410);
     assert.deepEqual(state(), [undefined, undefined, undefined]);
     assert.equal(requests.filter(v => v === "POST").length, 1);

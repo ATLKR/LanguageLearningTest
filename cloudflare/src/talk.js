@@ -104,7 +104,15 @@ export async function talk(client, env, provider, renderer, finish, continuous =
   function audio(data) {
     const bytes = atob(data);
     output += bytes.length;
-    if (output > 30 * rate * 2) return stop("한 번의 응답이 30초를 넘었어요.");
+    // A long story is a legitimate request, so a connected phone gets the reply cut.
+    // A phone that cannot receive it has nothing to cut.
+    if (output > 30 * rate * 2) {
+      if (client.detached) return stop("한 번의 응답이 30초를 넘었어요.");
+      voice.interrupt(true);
+      output = 0;
+      send({ type: "status", message: "답변이 30초를 넘어 여기서 끊었어요. 이어서 물어봐 주세요." });
+      return interrupt(true);
+    }
     if (typeof renderer?.render !== "function") return send({ type: "audio", data, id: ++packet });
     const size = rate * 2 * 0.16; // 160 ms = four frames at 25 fps.
     for (let offset = 0; offset < bytes.length;) {

@@ -325,6 +325,29 @@ test("a Gemini cut follows the open reply across phone reattachment, never the n
   }
 });
 
+test("a connected reply past 30 seconds is cut with a notice instead of ending the lesson", async t => {
+  const { client, upstream, finish } = await connect(t, { render: async data => [[atob(data).length]] }, "gemini", true);
+  upstream.push({ serverContent: { modelTurn: { parts: [part("a".repeat(30 * 24000 * 2))] } } });
+  await tick();
+  const played = () => client.sent.filter(e => e.type === "audio").length;
+  assert.ok(played() > 1);
+  // The provider keeps streaming for one more packet after the cut.
+  upstream.push({ serverContent: { modelTurn: { parts: [part("bc")] } } });
+  await tick();
+  assert.deepEqual(client.sent.at(-1), { type: "interrupt", ack: true });
+  assert.ok(client.sent.some(e => e.type === "status" && /30초/.test(e.message)));
+  // Nothing from the cut story is played late, and the lesson is still open.
+  const cut = played();
+  assert.equal(finish.mock.callCount(), 0);
+  assert.equal(upstream.readyState, 1);
+  assert.equal(played(), cut);
+  // The canceled answer is closed, so the next one still plays normally.
+  upstream.push({ serverContent: { turnComplete: true } });
+  upstream.push({ serverContent: { modelTurn: { parts: [part("cd")] } } });
+  await tick();
+  assert.equal(played(), cut + 1);
+});
+
 test("provider interruption drops the canceled batch and keeps Gemini automatic input active", async t => {
   const render = t.mock.fn(async data => [atob(data)]);
   const { client, upstream } = await connect(t, { render }, "gemini", true);
