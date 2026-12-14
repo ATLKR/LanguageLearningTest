@@ -247,6 +247,31 @@ function showRecap(entry, justNow = false) {
   if (!recapFresh(latest)) latest = undefined
   $('recap').hidden = !latest
   $('recap').textContent = latest ? recapText(latest, justNow) : ''
+  showHistory()
+}
+
+// Only the last call fits in the one-line recap. The list answers the question
+// a returning learner actually has: how often did I practise, and what came up?
+function historyLine(entry) {
+  const at = new Date(Number(entry?.at) || 0)
+  const when = Number.isFinite(at.getTime()) && at.getTime()
+    ? (at.getMonth() + 1) + '월 ' + at.getDate() + '일' : ''
+  const minutes = Math.max(1, Math.round(Number(entry?.ms || 0) / 60000))
+  const turns = Number(entry?.turns) ? ' · ' + entry.turns + '번 주고받음' : ''
+  const phrase = Array.isArray(entry?.phrases) && entry.phrases[0]
+    ? ' · « ' + entry.phrases[0] + ' »' : ''
+  return when + ' · ' + minutes + '분' + turns + phrase
+}
+
+function showHistory() {
+  let all = []
+  try { all = JSON.parse(localStorage.getItem(recapKey)) || [] } catch { all = [] }
+  const kept = (Array.isArray(all) ? all : []).filter(entry => entry && (entry.at || entry.ms || entry.line))
+  // The recap line is the newest call, so repeating it here would say it twice.
+  const earlier = kept.slice(0, -1).slice(-5)
+  $('history').hidden = !earlier.length
+  $('historyCount').textContent = earlier.length ? earlier.length + '회' : ''
+  $('recapList').textContent = earlier.reverse().map(historyLine).join('\n')
 }
 
 function saveRecap(entry) {

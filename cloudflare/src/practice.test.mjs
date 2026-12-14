@@ -1527,6 +1527,25 @@ vm.runInContext("restoreTalk()", browser);
 assert.equal(disk.get("camille.talk"), undefined);
 assert.equal(ui.keepTalk.checked, false);
 
+// Past calls are listed once there is more than one to list.
+const day = date => new Date(2026, 11, date, 12).getTime();
+disk.set("camille.recap", JSON.stringify([
+  { at: day(12), ms: 600000, turns: 8, level: "b1", line: "Ah, la Bretagne !", phrases: ["une boulangerie"] },
+  { at: day(13), ms: 900000, turns: 12, level: "b1", line: "Très bien.", phrases: [] },
+  { at: day(14), ms: 300000, turns: 4, level: "a1", line: "Bonjour.", phrases: ["s il vous plaît"] },
+]));
+vm.runInContext("showRecap()", browser);
+assert.equal(ui.history.hidden, false);
+assert.equal(ui.historyCount.textContent, "2회");
+assert.equal(ui.recapList.textContent, [
+  "12월 13일 · 15분 · 12번 주고받음",
+  "12월 12일 · 10분 · 8번 주고받음 · « une boulangerie »",
+].join("\n"));
+// One call is already the recap line, so the list stays folded.
+disk.set("camille.recap", JSON.stringify([{ at: day(14), ms: 300000, turns: 4 }]));
+vm.runInContext("showRecap()", browser);
+assert.equal(ui.history.hidden, true);
+
 // The chosen level survives a visit: the Worker ignores unknown ones, the page restores it.
 disk.set("camille.level", "b1");
 vm.runInContext("restoreLevel()", browser);
