@@ -200,7 +200,8 @@ function recapText({ ms = 0, turns = 0, line = '', said = '', share = 0, level: 
 // the ratio says more about a stumble than about practice, so it stays out.
 function talkShare(me = 0, her = 0) {
   const total = me + her
-  return total >= 20000 ? Math.round(me / total * 100) : 0
+  // Never claim all of it or none of it: someone else's voice was audible.
+  return total >= 20000 ? Math.min(99, Math.max(1, Math.round(me / total * 100))) : 0
 }
 
 // Camille names the phrase she is teaching in guillemets. Those are the lines
@@ -285,8 +286,10 @@ function historyLine(entry) {
   const when = Number.isFinite(at.getTime()) && at.getTime()
     ? (at.getMonth() + 1) + '월 ' + at.getDate() + '일' : ''
   // The list is a record of practice: the level is what a learner tracks.
+  // A three-quarter-minute call is not "one minute": show seconds there.
+  const ms = Number(entry?.ms || 0)
   const parts = [when, levelNames[entry?.level] || '',
-    Math.max(1, Math.round(Number(entry?.ms || 0) / 60000)) + '분']
+    ms < 60000 ? Math.max(1, Math.round(ms / 1000)) + '초' : Math.max(1, Math.round(ms / 60000)) + '분']
   if (Number(entry?.turns)) parts.push(entry.turns + '번 주고받음')
   // One call says little; five in a row show whether the learner talks more.
   if (Number(entry?.share) > 0) parts.push(entry.share + '% 말함')

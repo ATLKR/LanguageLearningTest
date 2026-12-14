@@ -1573,6 +1573,12 @@ assert.equal(vm.runInContext("talkShare(10000, 10000)", browser), 50);
 assert.equal(vm.runInContext("talkShare(12000, 8000)", browser), 60);
 assert.equal(vm.runInContext("talkShare(5000, 4000)", browser), 0);
 assert.equal(vm.runInContext("talkShare(0, 0)", browser), 0);
+// Rounding must not claim the whole call: the tutor was audible in both cases.
+assert.equal(vm.runInContext("talkShare(19980, 20)", browser), 99);
+assert.equal(vm.runInContext("talkShare(20, 19980)", browser), 1);
+// A call under a minute is seconds, not a rounded-up minute.
+assert.equal(vm.runInContext("historyLine({ ms: 45000 })", browser), "45초");
+assert.equal(vm.runInContext("historyLine({ ms: 90000 })", browser), "2분");
 
 // Past calls are listed once there is more than one to list.
 const back = days => {
