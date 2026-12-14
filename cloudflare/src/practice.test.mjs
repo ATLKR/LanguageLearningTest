@@ -543,8 +543,16 @@ assert.equal(ui.talk.textContent, "다시 연결");
 assert.equal(ui.talk.disabled, false);
 await ui.talk.onclick();
 assert.equal(ws.url.searchParams.get("room"), room);
-ui.finish.onclick();
-assert.equal(ws.sent.at(-1), "stop");
+// Once the ten-minute window closes the server answers every resume with 410,
+// which a failed socket handshake cannot report, so the page stops itself
+// rather than retrying a room that is gone. Finishing a live lesson (the stop
+// message, the room POST and its storage cleanup) is covered above.
+retry = undefined;
+retryMs = undefined;
+vm.runInContext("active.since = Date.now() - 11 * 60000; active.attempts = 3", browser);
+ws.onclose();
+assert.equal(retry, undefined);
+assert.match(ui.status.textContent, /만료/);
 
 // A restored GPU choice must never start a basic call without an explicit opt-out.
 const ended = ws;

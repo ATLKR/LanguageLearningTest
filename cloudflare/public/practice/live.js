@@ -450,7 +450,7 @@ function detach(retry = false) {
   if (!s) return
   if (!s.room) return stop(retry ? '연결이 종료됐어요. 계정과 네트워크를 확인해 주세요.' : '화면을 벗어나 통화를 종료했어요.')
   const {provider, room, silent, started, mode} = s
-  parked = {provider, room, silent, started, mode, said: s.said, attempts: retry ? s.attempts : 0}
+  parked = {provider, room, silent, started, mode, said: s.said, attempts: retry ? s.attempts : 0, since: s.since}
   disconnect(s, 'detach')
   $('avatarStatus').hidden = true
   if (!retry || document.hidden) return
@@ -458,9 +458,13 @@ function detach(retry = false) {
     status('연결이 끊겨 같은 수업에 다시 연결하고 있어요.')
     parked.retry = setTimeout(resume, 1000 * 2 ** s.attempts)
   } else {
-    // Three fast passes cover a short outage. Past that the room is still held
-    // for ten minutes, so keep trying once a minute instead of dead-ending on a
-    // button the learner has to notice, and leave the button as an escape hatch.
+    // Three fast passes cover a short outage. Past that the room is still held,
+    // so keep trying once a minute instead of dead-ending on a button the
+    // learner has to notice, and leave the button as an immediate retry. The
+    // server drops the room after ten minutes and answers a late resume with
+    // 410, which the socket cannot report, so the window is counted here.
+    if (s.since && Date.now() - s.since >= 600000) return stop('수업이 만료됐어요. 새로 시작해 주세요.')
+    parked.since ||= Date.now()
     status('연결이 계속 끊겨요. 1분마다 다시 시도하고, 10분이 지나면 GPU를 반납해요.')
     parked.retry = setTimeout(resume, 60000)
     $('talk').textContent = '다시 연결'
@@ -1151,7 +1155,7 @@ function receive(s, msg) {
       clearTimeout(s.wait)
       s.rate = msg.rate
       if (s.attempts) s.resumedUntil = performance.now() + 1200
-      s.attempts = 0
+      s.attempts = s.since = 0
       s.started ??= performance.now()
       s.timer = setInterval(() => clock(Math.floor((performance.now()-s.started)/1000)), 1000)
       if (s.gpu) $('avatarStatus').textContent = 'Camille · GPU 립싱크 연결됨'
@@ -1447,7 +1451,7 @@ async function start(saved, file) {
   const room = saved?.room || (gpu && !file ? crypto.randomUUID() : null)
   const s = active = {
     provider:saved?.provider || choice().value, room, noiseWindow:[],
-    attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started,
+    attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started, since:saved?.since,
     gpu, check:file ? {gpu, makeClip, gestures:new Set(), expressions:new Map(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
     muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
     timedFrames:0, lateFrames:0, level:0, stage:level(), said:saved?.said ?? '',
