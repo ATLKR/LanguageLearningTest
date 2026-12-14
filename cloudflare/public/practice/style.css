@@ -257,8 +257,11 @@ summary, .logout { padding-block: 9px }
 @media (max-height: 700px) and (max-width: 799px) {
   header { min-height: 50px }
   .studio { margin: 10px auto; gap: 10px }
-  main:has(#practice:not([hidden])) #screen { width: min(100%, 44svh) }
-  #captions { height: 13svh; margin: 4px 0 8px }
+  /* A short phone showed 2.3 lines of a 4-line sentence. The portrait gives
+     back exactly what the captions take, so the page height stays the same. */
+  main:has(#practice:not([hidden])) #screen { width: min(100%, 40svh) }
+  #captions { height: 17svh; margin: 4px 0 8px }
+  #tutor { font-size: 1.35rem; line-height: 1.24 }
 }
 @media (max-width: 799px) and (max-height: 860px) and (orientation: portrait) {
   main:has(#sources:not([hidden])) #screen { width: min(100%, 36svh) }
