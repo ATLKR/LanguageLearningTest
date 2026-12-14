@@ -462,6 +462,7 @@ function disconnect(s, type) {
   s.wake?.release().catch(() => {})
   $('cut').hidden = true
   if (s.mic) s.mic.port.onmessage = null
+  micMeter(null)
   s.stream?.getTracks().forEach(track => track.stop())
   s.rate = s.thinking = false
   interrupt(s)
@@ -847,6 +848,7 @@ function micPacket(s, data) {
   if (speech) s.voiceAt = performance.now()
   if (speech) s.nudges = 0
   if (!speech && !s.sources.size) s.noise += .04 * (s.input - s.noise)
+  micMeter(s)
   const overlap = s.sources.size || s.turn
   s.voiced = speech ? s.voiced + 1 : 0
   s.silence = speech ? 0 : s.silence + 1
@@ -927,6 +929,21 @@ async function connectMic(s) {
   s.ctx.createMediaStreamSource(stream).connect(s.mic).connect(s.ctx.destination)
 }
 
+// Speech sits around 0.02-0.12 of full scale, so four steps cover it.
+// The slot keeps its height, so this only fades and fills bars in place.
+let micMeterStep = -1
+function micMeter(s) {
+  const el = $('micLevel')
+  const live = Boolean(s && s.rate && !s.muted)
+  if (live) el.setAttribute('data-live', '')
+  else el.removeAttribute('data-live')
+  const level = live ? s.input || 0 : 0
+  const step = level > .12 ? 3 : level > .05 ? 2 : level > .015 ? 1 : 0
+  if (step === micMeterStep) return
+  micMeterStep = step
+  el.setAttribute('data-level', String(step))
+}
+
 function setMuted(s, muted) {
   clearOverlap(s)
   s.silent = s.muted = muted
@@ -935,6 +952,7 @@ function setMuted(s, muted) {
   s.voiced = s.silence = 0
   s.input = 0
   s.track.enabled = !muted
+  micMeter(s)
   send(s, muted ? 'end' : 'start')
   s.mic.port.postMessage(muted ? 'cancel' : 'start')
   controls(s)

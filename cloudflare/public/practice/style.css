@@ -103,6 +103,27 @@ main:has(#practice:not([hidden])) #clock { display: flex }
      lesson, so it sits with the wordmark and the clock keeps the far edge. */
   margin-right: auto;
 }
+/* It hears you: three bars that rise with the microphone, so a learner knows
+   the voice is arriving before any transcript does. Decorative, aria-hidden.
+   Its space is reserved while a lesson runs, so the panel never moves when the
+   microphone goes live, and collapsed on the setup screen where it is no use. */
+#micLevel { display: flex; justify-content: center; align-items: flex-end; gap: 3px;
+  height: 0; overflow: hidden; opacity: 0; transition: opacity .2s }
+/* Trade its 12px against the status padding, so a lesson gains no height. */
+main:has(#practice:not([hidden])) #status { padding-bottom: 0 }
+main:has(#practice:not([hidden])) #micLevel { height: 12px }
+#micLevel[data-live] { opacity: 1 }
+#micLevel i { width: 3px; border-radius: 2px; background: var(--teal); transform-origin: bottom;
+  transition: transform .12s linear }
+#micLevel i:nth-child(1) { height: 4px; transform: scaleY(.4) }
+#micLevel i:nth-child(2) { height: 8px; transform: scaleY(.4) }
+#micLevel i:nth-child(3) { height: 12px; transform: scaleY(.4) }
+/* Filled from the left, so a glance at one bar says as much as three numbers. */
+#micLevel[data-level="1"] i:nth-child(1),
+#micLevel[data-level="2"] i:nth-child(-n+2),
+#micLevel[data-level="3"] i { transform: scaleY(1) }
+@media (prefers-reduced-motion: reduce) { #micLevel, #micLevel i { transition: none } }
+
 #screen::after {
   content: ""; position: absolute; inset: 70% 0 0; pointer-events: none;
   background: linear-gradient(transparent, #181f1dc2);

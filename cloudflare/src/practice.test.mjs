@@ -10,6 +10,8 @@ const ui = Object.fromEntries([...read("index.html").matchAll(/ id="(\w+)"/g)].m
   id, { textContent:"", classList:{toggle:noop, remove:noop}, removeAttribute:noop,
     setAttribute:(name, value) => { ui[id].attributes ||= {}; ui[id].attributes[name] = value } },
 ]));
+// A data attribute that can come and go, as in the DOM.
+ui.micLevel.removeAttribute = function(name) { delete this.attributes?.[name] };
 const provider = { value:"gemini" };
 const radios = [{ value:"a1", checked:true }, { value:"b1", checked:false }, { value:"b2", checked:false }];
 const track = { stop:noop };
@@ -1632,3 +1634,33 @@ ws.emit("ready",{gpu:true,rate:24000});
 assert.equal(browser.document.title, "Camille · 수업 중");
 ui.finish.onclick();
 assert.equal(browser.document.title, "Camille · 프랑스어 화상 수업");
+
+// It hears you: the meter follows the microphone, and its slot never moves.
+assert.equal(ui.micLevel.attributes?.["data-live"], undefined);
+// Collapsed on the setup screen, 12px while a lesson runs: the slot is reserved
+// before the microphone goes live, so nothing below it can move.
+assert.match(read("style.css"), /#micLevel \{ display: flex;[^}]*height: 0/);
+assert.match(read("style.css"), /main:has\(#practice:not\(\[hidden\]\)\) #micLevel \{ height: 12px/);
+assert.match(read("style.css"), /main:has\(#practice:not\(\[hidden\]\)\) #status \{ padding-bottom: 0/);
+assert.doesNotMatch(read("index.html"), /id="micLevel"[^>]*\shidden[ >]/);
+ui.gpu.checked = ui.balance.checked = false;
+ui.startMuted.checked = false;
+ui.setup.onchange();
+// The denial stub from an earlier lesson must not outlive it.
+browser.navigator.mediaDevices.getUserMedia = async options => options.video ? videoOnly(options) :
+  {getTracks:() => [track], getAudioTracks:() => [track]};
+await ui.begin.onclick();
+assert.equal(ui.practice.hidden, false);
+ws.emit("ready",{gpu:false,rate:16000});
+assert.equal(ui.micLevel.attributes["data-live"], "");
+mic(12000);
+assert.equal(ui.micLevel.attributes["data-level"], "3");
+mic(2000);
+assert.equal(ui.micLevel.attributes["data-level"], "2");
+mic(1200);
+assert.equal(ui.micLevel.attributes["data-level"], "1");
+mic(200);
+assert.equal(ui.micLevel.attributes["data-level"], "0");
+await ui.talk.onclick();
+ui.finish.onclick();
+assert.equal(ui.micLevel.attributes["data-live"], undefined);
