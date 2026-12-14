@@ -6,6 +6,22 @@ import { talk } from "./talk.js";
 
 export const ROOM = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/;
 const REJOIN_MS = 10 * 60000;
+// Colab bills a connected runtime by the minute, so a stalled lesson gives it back.
+const GPU_IDLE_MS = 15 * 60000;
+
+// An open microphone streams room noise forever; only about 2% full scale counts as a voice.
+export function voicedPacket(data) {
+  if (!(data instanceof ArrayBuffer) || !data.byteLength || data.byteLength % 2) return false;
+  const pcm = new Int16Array(data);
+  let energy = 0;
+  for (let i = 0; i < pcm.length; i++) energy += pcm[i] * pcm[i];
+  return Math.sqrt(energy / pcm.length) > 655;
+}
+
+export function idleExpired(lastActive, now, minutes) {
+  const limit = (Number.isFinite(minutes) && minutes > 0 ? minutes : GPU_IDLE_MS / 60000) * 60000;
+  return !(now - lastActive < limit);
+}
 
 // One object for the personal tutor. Only a confirmed creation may be released.
 export class Lesson {
@@ -66,7 +82,8 @@ export class Lesson {
     const holder = gpu ? {} : null;
     let closed = false, voice, provision, sealed, finishing, releasing;
     let expires, deadline, renew, renewing;
-    let socket, pendingStatus, ready, mode, detachedUntil, graceTimer;
+    let socket, pendingStatus, ready, mode, detachedUntil, graceTimer, idleTimer;
+    let lastActive = Date.now();
     let stage = gpu ? "gpu" : "voice";
     this.log("lesson.start", { gpu, continuous });
     // talk owns the model connection. It sees one channel across phone sockets.
@@ -76,6 +93,7 @@ export class Lesson {
       get detached() { return !socket; }
     };
     const deliver = event => {
+      lastActive = Date.now();
       if (!socket) return;
       try { socket.send(JSON.stringify(event)); }
       catch {
@@ -115,6 +133,7 @@ export class Lesson {
       this.log("lesson.finish", { stage });
       clearTimeout(graceTimer);
       clearTimeout(deadline);
+      clearTimeout(idleTimer);
       finishing = releaseGpu().finally(() => { this.busy = false; });
       this.ctx.waitUntil(finishing);
       voice?.cleanup?.();
@@ -188,6 +207,7 @@ export class Lesson {
       next.addEventListener("error", lost);
       next.addEventListener("message", ({ data }) => {
         if (closed || socket !== next) return;
+        if (voicedPacket(data) || !(data instanceof ArrayBuffer)) lastActive = Date.now();
         if (data === '{"type":"stop"}') return finish();
         if (data === '{"type":"detach"}') return detach();
         client.dispatchEvent(new MessageEvent("message", { data }));
@@ -279,6 +299,17 @@ export class Lesson {
         };
         schedule();
         this.log("lesson.gpu_ready");
+        const minutes = Number(this.env.GPU_IDLE_MINUTES);
+        const watchIdle = () => {
+          idleTimer = setTimeout(() => {
+            if (closed || !holder.render) return;
+            if (!idleExpired(lastActive, Date.now(), minutes)) return watchIdle();
+            this.log("lesson.gpu_idle");
+            send({ type: "status", gpu: false, message: "오래 조용해서 GPU 립싱크를 접었어요. 대화는 그대로 이어집니다." });
+            this.ctx.waitUntil(releaseGpu());
+          }, 60000);
+        };
+        watchIdle();
       } catch (error) {
         if (closed) return;
         this.log("lesson.gpu_error", { stage });

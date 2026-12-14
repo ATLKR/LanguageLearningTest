@@ -29,7 +29,7 @@ function update() {
   // A restored switch may be on after the Google grant expires. Allow only turning it off.
   if (!gpuReady) {
     $('gpu').disabled = !wantsGPU
-    $('gpuNote').textContent = ($('link').hidden ? 'Colab을 사용할 수 없어요.' : '정밀 립싱크는 Google 연결이 필요해요.') +
+    $('gpuNote').textContent = ($('link').hidden ? 'Colab을 사용할 수 없어요.' : '정밀 립싱크는 Colab Pro와 Google 연결이 필요해요.') +
       (wantsGPU ? ' 기본 수업을 시작하려면 정밀 립싱크를 꺼 주세요.' : '')
   }
   $('credits').hidden = !wantsGPU || !gpuReady
@@ -86,7 +86,7 @@ async function loadOptions() {
     gpuReady = options.colab === true && options.linked === true
     $('gpu').disabled = !gpuReady
     $('gpuNote').textContent = (options.renewable ? '' : '장시간 사용하려면 아래에서 Google 연결을 갱신하세요. ') +
-      'Colab 컴퓨팅 단위를 사용하고 응답 음성을 Colab으로 보내요.'
+      'Colab Pro 컴퓨팅 단위를 쓰고, 15분 넘게 조용하면 GPU만 스스로 반납해요.'
     try {
       const saved = JSON.parse(sessionStorage.getItem(roomKey))
       if (['openai','gemini'].includes(saved?.provider) && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(saved.room)) {

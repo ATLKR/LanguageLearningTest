@@ -21,8 +21,29 @@ const hooks = registerHooks({
     return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(stub) };
   },
 });
-const { Lesson } = await import("./lesson.js");
+const { Lesson, idleExpired, voicedPacket } = await import("./lesson.js");
 hooks.deregister();
+
+// Colab bills a connected runtime by the minute, so an idle lesson must give it back.
+test("an idle GPU lease expires on the configured minutes", () => {
+  const limit = 15 * 60000
+  assert.equal(idleExpired(0, limit - 1, 15), false)
+  assert.equal(idleExpired(0, limit, 15), true)
+  assert.equal(idleExpired(0, 60000, 1), true)
+  // Unset or absurd values fall back to the 15 minute default.
+  assert.equal(idleExpired(0, limit - 1, undefined), false)
+  assert.equal(idleExpired(0, limit - 1, 0), false)
+  assert.equal(idleExpired(0, limit * 2, undefined), true)
+})
+
+test("only real voice keeps an idle GPU lease alive", () => {
+  assert.equal(voicedPacket(new ArrayBuffer(1280)), false)
+  const quiet = new Int16Array(640).fill(120)
+  assert.equal(voicedPacket(quiet.buffer), false)
+  const voice = new Int16Array(640).fill(2400)
+  assert.equal(voicedPacket(voice.buffer), true)
+  assert.equal(idleExpired(0, 15 * 60000, 15), true)
+})
 
 const name = "runtimes/camille-00000000-0000-4000-8000-000000000000";
 const op = "operations/example";
