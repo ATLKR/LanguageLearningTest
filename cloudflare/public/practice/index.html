@@ -22,6 +22,10 @@
   <link rel="preload" as="image" href="./studio-lite.webp" crossorigin="anonymous">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./live.js"></script>
+  <!-- live.js is the module that is parsed, then it imports the renderer. Naming
+       the renderer here starts that fetch in the same round trip, so a repeat
+       visit does not pay another 400 ms before the face can move. -->
+  <link rel="modulepreload" href="./dist/scene.js">
 </head>
 <body>
 <main>
