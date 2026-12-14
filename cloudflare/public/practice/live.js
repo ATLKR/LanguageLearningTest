@@ -766,8 +766,11 @@ function draw(s, recovered) {
   // A stalled learner hears one short invitation instead of dead air.
   const quiet = performance.now() - Math.max(s?.voiceAt ?? 0, s?.lastTurnAt ?? 0, s?.started ?? 0)
   // A new lesson opens with one short hello instead of an empty screen.
-  if (s && !s.check && s.rate && !s.thinking && !speaking && !s.greeted && !s.voiceAt && quiet > 3000) {
-    s.greeted = true
+  // Retry while the tutor has stayed silent; the Worker drops these until it listens.
+  if (s && !s.check && s.rate && !s.thinking && !speaking && !s.greeted && !s.voiceAt && quiet > 3000 &&
+      (s.greets ?? 0) < 3 && performance.now() - (s.greetAt ?? 0) > 10000) {
+    s.greets = (s.greets ?? 0) + 1
+    s.greetAt = performance.now()
     s.lastTurnAt = performance.now()
     send(s, 'nudge', { greeting: true })
   }
@@ -1000,6 +1003,7 @@ function receive(s, msg) {
       break
     }
     case 'audio': {
+      s.greeted = true
       if (s.skipTurn || now < s.quietUntil || soundBlocked(s)) break
       const arrival = s.check && !s.check.first ? performance.now() : null
       const bytes = atob(msg.data)
