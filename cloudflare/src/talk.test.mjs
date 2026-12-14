@@ -348,6 +348,22 @@ test("a connected reply past 30 seconds is cut with a notice instead of ending t
   assert.equal(played(), cut + 1);
 });
 
+test("a muted learner still gets the Gemini greeting, a closed session does not", async t => {
+  const { client, upstream, finish } = await connect(t, undefined, "gemini", true);
+  client.push({ type: "end" });
+  assert.ok(!upstream.sent.some(e => e.clientContent));
+  client.push({ type: "nudge", greeting: true });
+  const invite = upstream.sent.filter(e => e.clientContent).at(-1);
+  assert.match(invite.clientContent.turns[0].parts[0].text, /^The lesson just opened\./);
+  assert.equal(finish.mock.callCount(), 0);
+  // Ending the lesson must not leave an invitation queued behind it.
+  client.push({ type: "stop" });
+  assert.equal(finish.mock.callCount(), 1);
+  const sent = upstream.sent.length;
+  client.push({ type: "nudge" });
+  assert.equal(upstream.sent.length, sent);
+});
+
 test("provider interruption drops the canceled batch and keeps Gemini automatic input active", async t => {
   const render = t.mock.fn(async data => [atob(data)]);
   const { client, upstream } = await connect(t, { render }, "gemini", true);

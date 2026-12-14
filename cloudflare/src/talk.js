@@ -195,7 +195,9 @@ export async function talk(client, env, provider, renderer, finish, continuous =
     const type = message?.type;
     if (type === "stop") return stop();
     // An invitation is optional by nature: never end a lesson over one.
-    if (type === "nudge" && !(continuous && phase === "listening")) return;
+    // A learner who starts with the microphone off still hears the greeting,
+    // so an invitation is allowed before the first start opens listening.
+    if (type === "nudge" && !(continuous && (phase === "listening" || phase === "idle"))) return;
     if (continuous && phase !== "connecting") {
       if (type === "interrupt") {
         // A cut arriving after the turn ended must leave the next caption prefix intact.
