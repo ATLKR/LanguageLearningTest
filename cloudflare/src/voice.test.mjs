@@ -780,6 +780,8 @@ test("a chosen level reaches the instructions, an unknown one changes nothing", 
   const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true, () => true, [], "b2");
   assert.match(sent[0].setup.systemInstruction.parts[0].text, /advanced level \(B2–C1\)/);
   assert.match(sent[0].setup.systemInstruction.parts[0].text, /You are Camille/);
+  // The recap lifts « … » out of the caption, so the rule has to reach the model.
+  assert.match(sent[0].setup.systemInstruction.parts[0].text, /« and »/);
   incoming({ setupComplete: {} });
   voice.close();
   assert.equal(levelNote(""), "");
