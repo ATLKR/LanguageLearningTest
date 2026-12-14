@@ -1290,3 +1290,20 @@ assert.match(ui.qualityResult.textContent,/감지하지 못해/);
 assert.doesNotMatch(ui.qualityResult.textContent,/Salut|wave|마쳤어요/);
 assert.equal(ws.sent.at(-1),"stop");
 assert.equal(captures,0);
+
+// The fallback mouth reads openness from the 600-1000 Hz share and brightness
+// from the whole spectrum, so a rounded /u/ no longer opens like an open /a/.
+const shape = vm.runInContext("mouth", browser);
+const step = 48000 / 2048;
+const spectrum = peaks => {
+  const bins = new Uint8Array(1024);
+  for (const [hz, level] of peaks) bins[Math.round(hz / step)] = level;
+  return shape(bins, step);
+};
+const open = spectrum([[700, 255], [1200, 150]]);
+const spread = spectrum([[280, 255], [2700, 220]]);
+const rounded = spectrum([[320, 255], [700, 60]]);
+assert.ok(open.open > .8);
+assert.ok(spread.open < .2);
+assert.ok(rounded.open < .2);
+assert.ok(spread.bright > open.bright && open.bright > rounded.bright);

@@ -276,9 +276,9 @@ await pose(transition,false,640)
 assert.equal(mouthVisible,false)
 assert.equal(material.rounded.value,0)
 // The pursed crop only covers a small, dark opening; an open vowel keeps the incisors.
-await pose({speaking:true,volume:.18,vowel:.08})
+await pose({speaking:true,volume:.3,vowel:.08,spread:.08})
 assert.ok(material.rounded.value>.9)
-await pose({speaking:true,volume:.5,vowel:.08})
+await pose({speaking:true,volume:.6,vowel:1,spread:.08})
 assert.ok(material.rounded.value<.1)
 // A mid-syllable jump in loudness must not swap the two photographed mouths in one frame.
 {
@@ -287,10 +287,10 @@ assert.ok(material.rounded.value<.1)
   const leaving = new Map()
   globalThis.performance = {now:() => now}
   globalThis.matchMedia = () => ({matches:false})
-  for (now=40; now<=320; now+=40) scene.update({speaking:true, listening:false, volume:.18, vowel:.1, userVoice:0})
+  for (now=40; now<=320; now+=40) scene.update({speaking:true, listening:false, volume:.3, vowel:.1, spread:.1, userVoice:0})
   const covered = material.rounded.value
   for (; now<=720; now+=40) {
-    scene.update({speaking:true, listening:false, volume:.5, vowel:.1, userVoice:0})
+    scene.update({speaking:true, listening:false, volume:1, vowel:1, spread:.1, userVoice:0})
     leaving.set(now-320, material.rounded.value)
   }
   assert.ok(covered > .9)

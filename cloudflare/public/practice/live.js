@@ -4,6 +4,27 @@ const choice = () => document.querySelector('input[name=model]:checked')
 let active, parked, scene, preview, speed = 1, gpuReady = false
 const roomKey = 'camille.room'
 
+// The fallback face has no phonemes, so two weighed bands stand in for what the
+// ear hears: the share of low energy that sits near an open /a/ (F1 around
+// 700 Hz) and how bright the whole spectrum is, which separates a spread /i/
+// from a rounded /u/. Brightness alone opened /u/ as wide as /a/.
+function mouth(bins, step) {
+  let low = 0, open = 0, total = 0, weighted = 0
+  for (let i = 1; i * step <= 4000; i++) {
+    const hz = i * step, power = bins[i] ** 4
+    weighted += hz * power
+    total += power
+    if (hz <= 1000) {
+      low += power
+      if (hz >= 600) open += power
+    }
+  }
+  return {
+    open: low ? Math.min(1, Math.max(0, (open / low - .05) / .5)) : 0,
+    bright: total ? Math.min(1, weighted / total / 2200) : .4,
+  }
+}
+
 function fallback() {
   active?.check?.clip?.stop()
   $('screen').classList.remove('live3d')
@@ -779,7 +800,7 @@ function draw(s, recovered) {
     s.lastTurnAt = performance.now()
     send(s, 'nudge')
   }
-  let volume = 0, vowel = .4
+  let volume = 0, vowel = .4, bright = .4
   if (speaking) {
     s.meter.getFloatTimeDomainData(s.pcm)
     let energy = 0
@@ -789,14 +810,9 @@ function draw(s, recovered) {
     volume = Math.min(1, rms * 7)
     if (scene) {
       s.meter.getByteFrequencyData(s.bins)
-      const step = s.ctx.sampleRate / s.meter.fftSize
-      let total = 0, weighted = 0
-      for (let i = 1; i * step <= 4000; i++) {
-        const power = s.bins[i] ** 4
-        weighted += i * step * power
-        total += power
-      }
-      if (total) vowel = Math.min(1, weighted / total / 2200)
+      const shape = mouth(s.bins, s.ctx.sampleRate / s.meter.fftSize)
+      vowel = shape.open
+      bright = shape.bright
     }
   } else if (s) s.output = 0
   const userVoice = !s?.muted && performance.now() - s?.voiceAt < 120 ? Math.min(1, s.input * 8) : 0
@@ -821,7 +837,7 @@ function draw(s, recovered) {
     if (f && previous && previous !== s.pose && !previous.counted) f.skipped++
   }
   try {
-    const rendered = scene?.update({ speaking, listening:!s || !s.muted, volume, vowel, userVoice, pose:s?.pose?.data, mode:s?.mode,
+    const rendered = scene?.update({ speaking, listening:!s || !s.muted, volume, vowel, spread:bright, userVoice, pose:s?.pose?.data, mode:s?.mode,
       heldPose:s?.pose?.counted, thinking:!!s?.thinking, resumed:performance.now() < s?.resumedUntil, cue:s ? s.cue : preview })
     // false is a rendered basic frame. A skipped paint returns undefined.
     if (typeof rendered === 'boolean' && s?.check?.clip?.started) s.check.clip.requestFrame()
