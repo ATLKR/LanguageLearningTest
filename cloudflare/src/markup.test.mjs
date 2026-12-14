@@ -21,6 +21,13 @@ for (const [, name, value] of html.matchAll(/(aria-controls|aria-describedby|ari
 for (const [, attrs, text] of html.matchAll(/<button([^>]*)>([\s\S]*?)<\/button>/g)) {
   assert.ok(/\baria-label=/.test(attrs) || /[^<\s]/.test(text), "a button has no name: " + attrs.trim());
 }
+for (const name of ["index.html", "live.js"]) {
+  const text = read(name);
+  for (const ending of ["습니다", "됩니다", "합니다", "입니다", "십시오"]) {
+    assert.ok(!text.includes(ending), name + " fell out of 해요체: " + ending);
+  }
+}
+
 for (const [, attrs] of html.matchAll(/<img([^>]*)>/g)) {
   assert.ok(/\balt=/.test(attrs), "an image has no alt: " + attrs.trim());
 }

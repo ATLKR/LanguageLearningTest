@@ -1724,7 +1724,7 @@ async function start(saved, file) {
   } catch (error) {
     if (active === s && s.check) return stop('점검 준비 실패 · 10초 이내의 16kHz 모노 PCM 16비트 WAV와 브라우저 오디오를 확인하세요.')
     if (active === s) stop(error.name === 'NotAllowedError'
-      ? '마이크 권한을 허용하거나 마이크 끄고 시작을 선택하세요.'
+      ? '마이크 권한을 허용하거나 ‘마이크 끄고 시작’을 선택하세요.'
       : '음성 연결을 준비하지 못했어요. 브라우저와 마이크를 확인하세요.')
   }
 }
