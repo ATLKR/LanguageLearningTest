@@ -1466,6 +1466,10 @@ async function start(saved, file) {
       else return lock.release()
     }).catch(() => {})
     s.meter = s.ctx.createAnalyser()
+    s.meter.smoothingTimeConstant = 0
+    // The default .8 smooths every spectrum with a ~75-150 ms constant, longer
+    // than a French syllable, so the mouth arrived after the sound. The frame
+    // blend in draw() is the only smoothing this face needs.
     s.playback = s.ctx.createGain()
     s.meter.connect(s.playback)
     s.playback.connect(s.ctx.destination)

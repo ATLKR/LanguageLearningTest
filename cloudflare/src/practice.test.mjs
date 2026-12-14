@@ -12,7 +12,7 @@ const ui = Object.fromEntries([...read("index.html").matchAll(/ id="(\w+)"/g)].m
 const provider = { value:"gemini" };
 const radios = [{ value:"a1", checked:true }, { value:"b1", checked:false }, { value:"b2", checked:false }];
 const track = { stop:noop };
-let permissions = 0, ws, ctx, port, frame, pose, mode, cue;
+let permissions = 0, ws, ctx, port, frame, pose, mode, cue, analyser;
 const played = [];
 class AudioContext {
   currentTime = 0;
@@ -27,7 +27,7 @@ class AudioContext {
   resume() {}
   close() {}
   createMediaStreamSource() { return {connect:node => node}; }
-  createAnalyser() { return {connect:noop, fftSize:128, getFloatTimeDomainData:noop, getByteFrequencyData:noop}; }
+  createAnalyser() { return analyser = {connect:noop, fftSize:128, getFloatTimeDomainData:noop, getByteFrequencyData:noop}; }
   createBuffer(_, n, rate) {
     const pcm = new Float32Array(n);
     return {duration:n/rate, length:n, getChannelData:() => pcm};
@@ -115,6 +115,9 @@ const sentBefore = ws.sent.slice(), lastBefore = ws.last;
 let offset = 0;
 browser.performance = { now: () => real() + offset };
 const live = vm.runInContext("active", browser);
+// The spectrum must be read as it is now: Web Audio's default .8 smoothing
+// lags the mouth by most of a syllable.
+assert.equal(analyser.smoothingTimeConstant, 0);
 offset = 5000;
 live.started = live.lastTurnAt = real();
 frame();
