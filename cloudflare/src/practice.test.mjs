@@ -20,6 +20,7 @@ class AudioContext {
   createGain() {
     return { gain:{cancelScheduledValues:noop, setTargetAtTime:(value,at) => {
       if (at <= this.currentTime) this.level = value;
+      (this.gainAt ||= []).push([value, at]);
     }}, connect:noop };
   }
   audioWorklet = { addModule:noop };
@@ -697,7 +698,12 @@ for (provider.value of ["gemini", "openai"]) {
   mic(0);
   packets(2,2600);
   assert.ok(reply.stopped);
-  assert.equal(ctx.level,1);
+  // A barge-in fades the tail instead of chopping it, then restores the gain.
+  assert.equal(ctx.level,0);
+  const fade = ctx.gainAt.slice(-2);
+  assert.deepEqual(fade[0], [0, ctx.currentTime]);
+  assert.equal(fade[1][0], 1);
+  assert.ok(fade[1][1] > ctx.currentTime);
   assert.equal(ws.sent.at(-1),"interrupt");
   assert.equal(ws.sent.filter(e => e === "speech").length,provider.value === "openai" ? 1 : 0);
   packets(26,0);
@@ -715,7 +721,7 @@ for (provider.value of ["gemini", "openai"]) {
   assert.ok(ctx.level < 1);
   ui.cut.onclick();
   assert.ok(played.at(-1).stopped);
-  assert.equal(ctx.level,1);
+  assert.equal(ctx.level,0);
   assert.equal(ws.sent.at(-1),"interrupt");
   if (provider.value === "gemini") {
     // Stopping queued audio after end must not interrupt the following turn.

@@ -664,9 +664,19 @@ function clearOverlap(s) {
 
 function interrupt(s) {
   clearOverlap(s)
+  // Dropping a waveform mid-sample is a step, and a step is a click. Fade the
+  // tail out over 80 ms, then let the gain back for whatever plays next.
+  const at = s.ctx?.currentTime, gain = s.playback?.gain
+  const fade = !!gain && s.sources.size > 0 && Number.isFinite(at)
   for (const src of s.sources) {
     src.onended = null
-    src.stop()
+    if (!fade) src.stop()
+    else try { src.stop(at + .08) } catch { src.stop() }
+  }
+  if (fade) {
+    gain.cancelScheduledValues(at)
+    gain.setTargetAtTime(0, at, .015)
+    gain.setTargetAtTime(1, at + .09, .01)
   }
   s.sources.clear()
   clearVideo(s)
