@@ -3,7 +3,7 @@ const status = text => { $('status').textContent = text }
 const choice = () => document.querySelector('input[name=model]:checked')
 let active, parked, scene, preview, speed = 1, gpuReady = false
 const roomKey = 'camille.room', recapKey = 'camille.recap', levelKey = 'camille.level'
-const levels = ['a1', 'b1', 'b2']
+const levels = ['a1', 'b1', 'b2'], levelNames = { a1:'A1–A2', b1:'B1', b2:'B2–C1' }
 const level = () => document.querySelector('input[name=level]:checked')?.value || 'a1'
 
 // Remember the chosen level across visits; the Worker keeps only known ones.
@@ -56,18 +56,21 @@ if (window.WebGLRenderingContext) {
 
 // A finished lesson leaves one short line behind, so the next visit starts from it.
 function recapText({ ms = 0, turns = 0, line = '', level: at } = {}) {
-  const names = { a1:'A1–A2', b1:'B1', b2:'B2–C1' }
   const minutes = Math.floor(ms / 60000), seconds = Math.round(ms / 1000) % 60
-  return '지난 수업 · ' + (names[at] ? names[at] + ' · ' : '') +
+  return '지난 수업 · ' + (levelNames[at] ? levelNames[at] + ' · ' : '') +
     (minutes ? minutes + '분 ' + seconds + '초' : seconds + '초') +
     (turns ? ' · ' + turns + '번 주고받음' : '') + (line ? '\nCamille: « ' + line + ' »' : '')
 }
+
+// A lesson from last month is history, not a reminder.
+const recapFresh = entry => !!entry && Date.now() - (entry.at || 0) < 7 * 24 * 60 * 60 * 1000
 
 function showRecap(entry) {
   let latest = entry
   if (!latest) {
     try { latest = (JSON.parse(localStorage.getItem(recapKey)) || []).at(-1) } catch { latest = undefined }
   }
+  if (!recapFresh(latest)) latest = undefined
   $('recap').hidden = !latest
   $('recap').textContent = latest ? recapText(latest) : ''
 }
@@ -273,7 +276,8 @@ function stop(message, replaced = false) {
         const when = ms === 0 ? '동시' : Math.abs(ms) + 'ms ' + (ms < 0 ? '전' : '후')
         return name + ' (첫 답변 음성 수신 ' + when + ')'
       })
-      lines.push((s.provider === 'openai' ? 'Astra + GPT-Live' : 'Gemini 4 Live') + ' · 보낸 도형 ' + q.shape,
+      lines.push('수준 · ' + (levelNames[s.stage] || 'A1–A2'),
+        (s.provider === 'openai' ? 'Astra + GPT-Live' : 'Gemini 4 Live') + ' · 보낸 도형 ' + q.shape,
         '답변 자막 · ' + ($('tutor').textContent || '없음'), '동작 신호 · ' + ([...q.gestures].join(', ') || '없음'),
         '표정 신호 · ' + (expressions.join(', ') || '없음'),
         '재생 완료 분량 ' + q.played.toFixed(2) + '초')
@@ -306,8 +310,8 @@ function stop(message, replaced = false) {
   clearTimeout(s.retry)
   parked = null
   if (!s.check && s.started) {
-    saveRecap({ at: Date.now(), ms: performance.now() - s.started, turns: s.turns || 0, level: level(),
-      line: ($('tutor').textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140) })
+    saveRecap({ at: Date.now(), ms: performance.now() - s.started, turns: s.turns || 0,
+      level: s.stage, line: ($('tutor').textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140) })
   }
   const offline = s.ws?.readyState !== WebSocket.OPEN
   if (active) disconnect(s, 'stop')
@@ -1327,7 +1331,7 @@ async function start(saved, file) {
     attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started,
     gpu, check:file ? {gpu, makeClip, gestures:new Set(), expressions:new Map(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
     muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
-    timedFrames:0, lateFrames:0, level:0,
+    timedFrames:0, lateFrames:0, level:0, stage:level(),
     next:0, input:0, output:0, noise:.003, overlap:[], quietUntil:0, silent:!!file || (saved?.silent ?? $('startMuted').checked)
   }
   $('setup').hidden = $('privacy').hidden = true

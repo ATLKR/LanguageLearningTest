@@ -1352,7 +1352,7 @@ assert.equal(recapText({ ms: 41000 }), "지난 수업 · 41초");
 assert.equal(recapText({ ms: 41000, level: "zz" }), "지난 수업 · 41초");
 const saveRecap = vm.runInContext("saveRecap", browser);
 disk.delete("camille.recap");
-saveRecap({ at: 1, ms: 41000, turns: 3, line: "Bonjour !" });
+saveRecap({ at: Date.now(), ms: 41000, turns: 3, line: "Bonjour !" });
 assert.equal(ui.recap.hidden, false);
 assert.equal(ui.recap.textContent, "지난 수업 · 41초 · 3번 주고받음\nCamille: « Bonjour ! »");
 assert.equal(JSON.parse(disk.get("camille.recap")).length, 1);
@@ -1368,3 +1368,13 @@ assert.equal(vm.runInContext("level()", browser), "b1");
 disk.set("camille.level", "zz");
 vm.runInContext("restoreLevel()", browser);
 assert.equal(vm.runInContext("level()", browser), "b1");
+
+// A recap older than a week is history, not a reminder.
+const showRecap = vm.runInContext("showRecap", browser);
+disk.set("camille.recap", JSON.stringify([{ at: Date.now() - 8 * 24 * 60 * 60 * 1000, ms: 60000, turns: 2 }]));
+showRecap();
+assert.equal(ui.recap.hidden, true);
+disk.set("camille.recap", JSON.stringify([{ at: Date.now() - 60000, ms: 60000, turns: 2 }]));
+showRecap();
+assert.equal(ui.recap.hidden, false);
+assert.match(ui.recap.textContent, /^지난 수업 · 1분 0초 · 2번 주고받음$/);
