@@ -71,3 +71,70 @@ test("the shell redirects, and API answers never leak past their guard", async (
     assert.deepEqual(await res.json(), { error: "sign_in" }, path);
   }
 });
+
+// The page builds its socket URL with the level and the record switch on every
+// connection. A router that allows only its first five parameters answers 400
+// and no lesson can start, which is what happened before this test existed.
+const secret = "test-secret-value-that-is-long-enough-32";
+const b64 = text => Buffer.from(text).toString("base64url");
+
+async function sessionCookie(payload) {
+  const body = b64(JSON.stringify(payload));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = Buffer.from(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)))
+    .toString("base64url");
+  return "__Host-camille_session=" + body + "." + sig;
+}
+
+async function socket(query) {
+  const sent = [];
+  const owner = {
+    PUBLIC_ORIGIN: "https://tutor.example",
+    SESSION_SECRET: secret,
+    OWNER_SUB: "owner-1",
+    OPENAI_API_KEY: "sk-test",
+    GEMINI_API_KEY: "test-gemini",
+    LESSON: {
+      getByName: () => ({
+        fetch: async request => { sent.push(request.url); return new Response("ok"); },
+      }),
+    },
+  };
+  const cookie = await sessionCookie({
+    sub: "owner-1", email: "learner@example.com", emailVerified: true, name: "",
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  });
+  const res = await worker.fetch(new Request(owner.PUBLIC_ORIGIN + "/api/live?" + query, {
+    headers: { cookie, origin: owner.PUBLIC_ORIGIN, upgrade: "websocket" },
+  }), owner);
+  return { res, sent };
+}
+
+test("the socket accepts the parameters the page sends", async () => {
+  for (const query of [
+    "provider=openai&gpu=0&continuous=1",
+    "provider=gemini&gpu=0&continuous=1&level=b1",
+    "provider=openai&gpu=0&continuous=1&level=&memory=0",
+    "provider=openai&gpu=0&continuous=1&level=b2&memory=1",
+  ]) {
+    const { res, sent } = await socket(query);
+    assert.equal(res.status, 200, query);
+    assert.equal(sent.length, 1, query);
+  }
+});
+
+test("a parameter the page never sends is still refused, and so is a bad value", async () => {
+  for (const query of [
+    "provider=openai&gpu=0&continuous=1&speed=2",
+    "provider=openai&gpu=0&continuous=1&level=c1",
+    "provider=openai&gpu=0&continuous=1&memory=yes",
+    "provider=openai&gpu=0&continuous=1&level=b1&level=b2",
+    "provider=openai&provider=gemini&gpu=0&continuous=1",
+  ]) {
+    const { res, sent } = await socket(query);
+    assert.equal(res.status, 400, query);
+    assert.deepEqual(await res.json(), { error: "invalid_options" }, query);
+    assert.equal(sent.length, 0, query);
+  }
+});

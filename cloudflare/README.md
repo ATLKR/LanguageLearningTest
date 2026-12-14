@@ -1,110 +1,165 @@
-# Cloudflare Worker — 고정 주소 프론트도어
+# french-tutor worker
 
-Colab 세션은 터널 URL이 매번 바뀝니다. 그 주소를 외우고 다닐 수는 없으니,
-Worker가 **변하지 않는 주소**를 제공하고 KV에 등록된 터널로 프록시합니다.
+The deployed app. One Worker at `https://learning.allenlabs.org` serves the
+practice page, the Allen Labs SSO session, the Colab GPU grant, and the voice
+WebSocket that drives the avatar. Entry point: `index.worker.js`.
 
-```
-브라우저 ──> https://french-tutor.<계정>.workers.dev   (항상 고정)
-                    │  KV 에서 현재 백엔드 URL 조회
-                    └──> https://random-words.trycloudflare.com  (Colab, 매 세션 바뀜)
-                              └──> uvicorn :8000  (아바타 + OpenAI 호출)
-```
+The avatar engine itself is not here. `colab/` runs the face on a Colab GPU and
+this worker only hands out the grant it needs; see [`../colab/README.md`](../colab/README.md).
 
-Worker는 GPU 작업을 하지 않습니다. 하는 일은 프록시, 비밀번호 게이트, 상태 페이지뿐입니다.
+## Pieces
 
-## 크레딧이 어떻게 쓰이는가
+| Path | Role |
+|---|---|
+| `index.worker.js` | Router, origin checks, owner gate, asset serving, CSP |
+| `src/auth.js` | SSO login/callback/logout, signed session cookie, `readSession` |
+| `src/link.js` | Google Colab OAuth (PKCE), sealed link cookie, KV copy of the grant |
+| `src/cache.js` | Delivery of the pinned lipsync weights from R2, gated by a sealed short-lived token |
+| `src/lesson.js` | `Lesson` Durable Object: one live session per owner, memory, resume |
+| `public/` | The practice page (`practice/`), the built face scene (`practice/dist/`) |
+| `src/*.test.mjs` | Test suite |
 
-| 계층 | 무엇을 쓰는가 | 비용 |
+## Routes
+
+Everything outside `/healthz`, `/robots.txt`, `/practice/*`, `/auth/*` and
+`/api/cache/*` requires a session cookie and passes the owner check below. Past
+`/robots.txt` any request whose URL origin is not `PUBLIC_ORIGIN` gets
+`403 invalid_origin`, and `/api/live` plus `/api/live/stop` also require an
+`Origin` header that matches it.
+
+| Route | Method | Notes |
 |---|---|---|
-| Cloudflare Worker | 요청 10만/일, CPU 시간 | 무료 |
-| Colab (AI Pro) | GPU compute unit 200/월 | 구독에 포함 |
-| OpenAI | 대화·TTS·STT 토큰 | API 크레딧 |
+| `/healthz` | GET | `{"ok":true}`, no auth, logs one line |
+| `/robots.txt` | GET | `Disallow: /` |
+| `/`, `/practice` | GET | 302 to `/practice/` |
+| `/practice/*` | GET | Static assets, `no-cache` except the face photographs (1 day) |
+| `/auth/login` | GET | Redirect to the SSO issuer |
+| `/auth/callback` | GET | Exchange the code, set the session cookie |
+| `/auth/logout` | GET | 302 to `/`, clears the session and both Colab cookies |
+| `/colab/login` | GET | Start the Google grant flow (`prompt=consent`, `login_hint`) |
+| `/colab/callback` | GET | Seal the link cookie, store the owner copy in KV |
+| `/api/options` | GET | `{owner,openai,gemini,colab,linked,renewable}`; non-owner gets `owner:false` |
+| `/api/diagnostics` | GET | Runtime report from the Durable Object |
+| `/api/live` | WebSocket | `?provider=openai\|gemini&gpu=0\|1&continuous=0\|1[&level=][&memory=0\|1][&room=][&resume=1]` |
+| `/api/live/stop` | POST | `?room=` |
+| `/api/cache/lips` | GET | Pinned lipsync weights; needs a 3-minute sealed token, not the session |
 
-세 구독이 각자 다른 일을 하므로 겹치지 않습니다.
+A voice socket needs `provider` to be configured and, when `gpu=1` without
+`resume=1`, an unexpired Colab link — otherwise `403 link_colab`. Resume can only
+attach to the owner's existing room, so it does not spend a new grant. Unexpected
+query keys are rejected as `invalid_options` rather than ignored.
 
-## 배포
+When the GPU lesson starts, the renderer is handed `{url,digest,token}` for the
+lipsync weights. That token is a JWE for audience `camille-lips-v1` valid for three
+minutes and the digest is pinned in `src/cache.js`, so a session cookie alone
+cannot pull the bucket and a copied URL goes stale.
 
-### 1. KV 네임스페이스 만들기
+## Bindings and vars
 
-```bash
-cd cloudflare
-npx wrangler login
-npx wrangler kv namespace create KV
+Bindings (`wrangler.worker.toml`):
+
+- `ASSETS` — `public/`, `run_worker_first = true`
+- `KV` — `0ad3aa48a62148198b4074a88921dee6`
+- `LESSON` — Durable Object class `Lesson`, always addressed as `owner`
+- `AVATAR_CACHE` — R2 bucket `french-tutor-cache`
+- `[[routes]]` — custom domain `learning.allenlabs.org`
+
+Vars: `PUBLIC_ORIGIN`, `SELF_URL`, `AUTH_ISSUER`, `AUTH_SCOPES`,
+`WAKE_COOLDOWN=300`, `COLAB_GPU=T4`, `GPU_IDLE_MINUTES=15`.
+
+Secrets, as deployed: `SSO_CLIENT_ID`, `SESSION_SECRET`, `OWNER_EMAIL`,
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_OWNER_EMAIL`,
+`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ADMIN_TOKEN`. Set them with
+`npx wrangler secret put <NAME> --config wrangler.worker.toml`; `secret list`
+prints the names without values.
+
+`SSO_CLIENT_ID` and `SESSION_SECRET` decide whether anyone can sign in at all.
+`colab` in `/api/options` is false until the three `GOOGLE_*` values exist, so the
+UI hides the GPU switch instead of failing on it. `OPENAI_API_KEY` and
+`GEMINI_API_KEY` are reported as booleans, never echoed. `ADMIN_TOKEN` is only read
+by the legacy gateway (`src/index.js`) and does nothing in this worker.
+
+## Owner gate
+
+`OWNER_SUB` wins when set; otherwise `OWNER_EMAIL` plus `emailVerified === true`.
+Production sets `OWNER_EMAIL` and no `OWNER_SUB`, so the email comparison is the
+live gate and the SSO must assert a verified address. Everyone else reaches
+`/api/options` with `owner:false` and gets `403 owner_only` on every other API;
+`ownerConfigured` tells the page whether a gate exists at all. There is exactly one
+learner by design; `Lesson` also keeps a single room, so a second tab takes the
+session over instead of starting a second.
+
+## Colab link lifecycle
+
+1. `/colab/login` sends the owner to Google with `access_type=offline` and
+   `login_hint=GOOGLE_OWNER_EMAIL`, asking for the `colaboratory` scope.
+2. `/colab/callback` seals the tokens into `__Host-camille_colab`, bound to the
+   session `sub`, and writes the app-wide copy to KV key `colab:owner`.
+3. `readLink` prefers the cookie. Without one it falls back to the KV copy and
+   renews it when less than 25 minutes remain, so a new browser or a cleared
+   cookie does not force a fresh sign-in.
+4. The KV copy lives a year and each renewal pushes it out. A scope or credential
+   rejection from Google deletes it, so a revoked grant is not retried forever; a
+   network failure keeps it.
+
+There is no revoke route: revoking at Google and letting the next renewal fail
+clears the copy. Nothing else needs the browser.
+
+## Record switch and memory
+
+The practice page records audio and video so the avatar can mouth along. Two
+socket parameters carry the learner's choices, and the page sets both on every
+connection:
+
+- `level` — `""`, `a1`, `b1`, `b2`; anything else is `400 invalid_options`.
+- `memory` — `1` keeps the lesson, `0` forgets it; absent means `0`.
+
+`memory` is not cosmetic. While it is off, `src/talk.js` calls `clearMemory` for
+that learner before seeding the lesson, so the server copy is deleted rather than
+merely not written. With it on, `src/memory.js` stores the last twelve messages
+(400 characters each) in KV under `memory:v2:<sub>` for 14 days; the page keeps the
+last 60 lines in `localStorage`. No subject means no key, so a missing `sub` fails
+closed instead of reading a shared one.
+
+Both parameters are in the router's allow-list. That list rejects anything else on
+purpose, and it once held only the first five keys: every real socket was answered
+`400` because the page also sends these two. `src/router.test.mjs` now signs a
+session cookie and checks the page's own URLs, and it is the test that would have
+caught it.
+
+## Tests
+
+```
+cd cloudflare && node --test src/
 ```
 
-출력의 `id` 를 `wrangler.toml` 에 붙여넣습니다.
+The suite covers auth, the Colab link, the cache route, the Durable Object, and
+the page markup (`src/practice.test.mjs` asserts the elements and labels the
+browser harnesses rely on).
 
-### 2. 비밀값 넣기
-
-```bash
-npx wrangler secret put ADMIN_TOKEN    # Colab 이 등록할 때 제출. 길게 랜덤하게
-npx wrangler secret put APP_PASSWORD   # 브라우저 로그인 비밀번호
-npx wrangler secret put COOKIE_SALT    # 아무 랜덤 문자열
-```
-
-`APP_PASSWORD` 를 넣지 않으면 게이트가 꺼집니다. 주소를 아는 사람은 누구나
-접속할 수 있게 되니 개인용이면 반드시 넣으세요.
-
-### 3. 배포
-
-```bash
-npx wrangler deploy
-```
-
-`https://french-tutor.<계정>.workers.dev` 가 나옵니다.
-
-## Colab 과 연결
-
-```python
-import os
-os.environ["WORKER_ADMIN_TOKEN"] = "<ADMIN_TOKEN 과 같은 값>"
-
-!python colab/run_colab.py \
-    --cache-dir /content/drive/MyDrive/french-tutor \
-    --register https://french-tutor.<계정>.workers.dev
-```
-
-실행 로그에 `Worker 등록 완료 (200)` 이 뜨면 고정 주소로 접속됩니다.
-이후 10분마다 자동 재등록합니다.
-
-## 상태 보기
+## Deploy
 
 ```
-GET /healthz
-{"backend": "https://....trycloudflare.com", "registered_at": 1765..., "alive": true}
+export CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=9f9fdfcfb6371183304908c2de94513d
+cd cloudflare && npx -y wrangler@latest deploy --config wrangler.worker.toml
 ```
 
-Colab이 꺼져 있으면 브라우저는 안내 페이지를 받습니다.
+`[build]` runs `bun run build:scene` first, so the face bundle in
+`public/practice/dist/` is rebuilt on every deploy.
 
-## 실측 기준 주의사항
+Verify against the live site by comparing checksums, not by looking at it: a
+browser run started seconds after a deploy can read a cached `style.css`
+(`CF-Cache-Status: HIT`). `md5sum public/practice/style.css` against
+`curl -s https://learning.allenlabs.org/practice/style.css | md5sum` before
+trusting any visual check.
 
-| 항목 | 값 | 영향 |
-|---|---|---|
-| 요청 한도 | 10만/일 | 1턴에 2~3요청 → 하루 수천 턴 가능 |
-| 요청 본문 | 100 MB | 우리 오디오는 수백 KB |
-| 응답 크기 | 하드 리밋 없음 | 턴당 프레임 1~2 MB |
-| **약관 2.8조** | 무료 플랜에서 비HTML 콘텐츠 대량 전송 금지 | 프레임이 JPEG이라 회색지대 |
+## Do not deploy `wrangler.toml`
 
-**2.8조가 유일한 실제 리스크입니다.** 개인 1명이 하루 몇십 턴 쓰는 규모는
-문제가 되지 않지만, 확실히 하고 싶으면 Workers 유료($5/월)로 넘기면 조항이 해소됩니다.
-프레임 품질을 낮추는 것(`FRAME_QUALITY`, `DISPLAY_WIDTH`)도 트래픽을 줄입니다.
-
-## 추가로 쓸 수 있는 것
-
-- **D1**: 학습 카드·오답 이력 영속화. 세션 전역 상태인 현재 구조의 약점을 메웁니다.
-- **Cron Trigger**: 백엔드가 죽었는지 주기적으로 감시.
-- **Cloudflare Access**: 비밀번호 대신 Google 계정 인증. 개인용이면 과합니다.
-
-## 더 단순한 대안
-
-도메인을 이미 갖고 있다면 Worker 없이 **named tunnel** 만으로 해결됩니다.
-
-```bash
-cloudflared tunnel login
-cloudflared tunnel create tutor
-cloudflared tunnel route dns tutor tutor.example.com
-cloudflared tunnel run --url http://localhost:8000 tutor
-```
-
-이 경우 주소가 고정되고 KV도 Worker도 필요 없습니다. 대신 Cloudflare에 등록된
-도메인이 있어야 합니다.
+Two configs in this directory declare the same worker name, and the custom domain
+follows the name, so deploying the wrong one replaces the tutor. `wrangler.toml`
+points `main` at `index.js`, which exports the `ColabRunner` container-backed
+Durable Object and the handler from `src/index.js`: an older gateway
+(`/bundle.zip`, `/admin/backend`, `/admin/wake`, `/healthz`, gated by
+`ADMIN_TOKEN`). It shares the KV namespace and the `public/` assets with the tutor
+but no code, and the test suite never loads it. Deploy with
+`wrangler.worker.toml` only.
