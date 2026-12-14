@@ -47,6 +47,9 @@ function mouth(bins, step) {
   return {
     open: low ? Math.min(1, Math.max(0, (open / low - .05) / .5)) * (1 - sibilant) : 0,
     bright: total ? Math.min(1, weighted / total / 2200) : .4,
+    // The scene keeps a bright vowel slightly open even when `open` is low, so
+    // it needs to know when the brightness is hiss rather than a vowel.
+    voice: 1 - sibilant,
   }
 }
 
@@ -867,7 +870,7 @@ function draw(s, recovered) {
     s.lastTurnAt = performance.now()
     send(s, 'nudge')
   }
-  let volume = 0, vowel = .4, bright = .4
+  let volume = 0, vowel = .4, bright = .4, voiced = 1
   if (speaking) {
     s.meter.getFloatTimeDomainData(s.pcm)
     let energy = 0
@@ -880,6 +883,7 @@ function draw(s, recovered) {
       const shape = mouth(s.bins, s.ctx.sampleRate / s.meter.fftSize)
       vowel = shape.open
       bright = shape.bright
+      voiced = shape.voice
     }
   } else if (s) s.output = 0
   const userVoice = !s?.muted && performance.now() - s?.voiceAt < 120 ? Math.min(1, s.input * 8) : 0
@@ -904,7 +908,7 @@ function draw(s, recovered) {
     if (f && previous && previous !== s.pose && !previous.counted) f.skipped++
   }
   try {
-    const rendered = scene?.update({ speaking, listening:!s || !s.muted, volume, vowel, spread:bright, userVoice, pose:s?.pose?.data, mode:s?.mode,
+    const rendered = scene?.update({ speaking, listening:!s || !s.muted, volume, vowel, spread:bright, voiced, userVoice, pose:s?.pose?.data, mode:s?.mode,
       heldPose:s?.pose?.counted, thinking:!!s?.thinking, resumed:performance.now() < s?.resumedUntil, cue:s ? s.cue : preview })
     // false is a rendered basic frame. A skipped paint returns undefined.
     if (typeof rendered === 'boolean' && s?.check?.clip?.started) s.check.clip.requestFrame()

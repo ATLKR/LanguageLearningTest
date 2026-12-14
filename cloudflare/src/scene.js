@@ -238,7 +238,7 @@ export async function createCamille(canvas) {
   let jaw = 0, round = 0, mask = 0, attention = 0, emphasis = 0, move = 1
   const start = performance.now()
   return {
-    update({speaking,listening,volume,vowel,spread=.5,userVoice,pose:gpu,heldPose,mode='conversation',thinking,resumed,cue}) {
+    update({speaking,listening,volume,vowel,spread=.5,voiced=1,userVoice,pose:gpu,heldPose,mode='conversation',thinking,resumed,cue}) {
       const now = performance.now()
       if (gpu && gpu.length !== packetSize) gpu = null
       // A fixed 28 ms gate misses 25 fps at 72 Hz. Leave a tick of slack for a
@@ -276,7 +276,9 @@ export async function createCamille(canvas) {
       else {
         // A nasal /m/ is loud but dark with no low-harmonic gap: the quiet floor
         // only opens the jaw while the spectrum still has a bright vowel in it.
-        const openTo = speaking ? Math.min(1,(.18*smoothstep(spread,.2,.5)+.82*vowel)*2*volume) : gasp
+        // A sibilant is bright without voice, and must not open it either.
+        const floor = .18*smoothstep(spread,.2,.5)*voiced
+        const openTo = speaking ? Math.min(1,(floor+.82*vowel)*2*volume) : gasp
         // Lips meet faster than they part, so a bilabial stop closes the mouth.
         jaw = damp(jaw,openTo,openTo < jaw ? 44 : 26,dt)
       }

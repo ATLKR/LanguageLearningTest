@@ -1360,6 +1360,9 @@ assert.ok(vowelSpectrum.open > .5, "vowel keeps its opening");
 assert.ok(sibilant.open < .05, "hiss closes the jaw");
 assert.ok(loudSibilant.open < .05, "a louder hiss still closes the jaw");
 assert.ok(sibilant.bright > vowelSpectrum.bright);
+// The scene gates its brightness floor on this, so a hiss must not carry voice.
+assert.ok(sibilant.voice < .05 && loudSibilant.voice < .05, "hiss reports no voice");
+assert.ok(vowelSpectrum.voice > .9, "a vowel reports voice");
 
 // A finished lesson leaves one short line for the next visit.
 const recapText = vm.runInContext("recapText", browser);
