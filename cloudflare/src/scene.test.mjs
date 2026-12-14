@@ -57,6 +57,25 @@ for (const gap of [blink[5], face.getY(386)-face.getY(374)]) {
   assert.ok(gap>0 && gap<9)
 }
 assert.equal((await pose({}, true, 2480))[5], (await pose({}, true))[5])
+// Eyes are never still, but they do not jitter either: a hashed saccade lands
+// every second or so and the gaze holds between. Vertex 385 is the right pupil.
+async function eyeWalk() {
+  let now = 0
+  globalThis.performance = { now:() => now }
+  globalThis.matchMedia = () => ({ matches:false })
+  const walking = await createCamille({clientHeight:480})
+  const xs = []
+  for (now = 40; now <= 4000; now += 40) {
+    walking.update({volume:0, vowel:.4, listening:true})
+    xs.push(face.getX(385))
+  }
+  const steps = xs.slice(1).map((v,i) => Math.abs(v-xs[i])).sort((a,b) => a-b)
+  return { still:steps[Math.floor(steps.length*.6)], jump:steps.at(-1) }
+}
+const walk = await eyeWalk()
+assert.ok(walk.jump > 1, `a saccade moves the pupil (${walk.jump.toFixed(2)})`)
+assert.ok(walk.still < .2, `the gaze holds between saccades (${walk.still.toFixed(2)})`)
+assert.deepEqual(await eyeWalk(), walk) // hashed, not random: same walk every run
 assert.ok((await pose({thinking:true}))[0] > rest[0])
 const hearing = await pose({userVoice:.4})
 assert.ok(hearing[1] > rest[1])

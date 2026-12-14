@@ -7,6 +7,9 @@ import { createHand } from './hand.js'
 const width = 1122, height = 1402, distance = 2250
 const { sin, exp, PI } = Math
 const { damp, smoothstep } = THREE.MathUtils
+// A hash instead of Math.random: the eye walk never repeats, and the mesh
+// tests stay reproducible.
+const wobble = n => { const s = sin(n*127.1)*43758.5453; return s - Math.floor(s) }
 const vertexShader = `
   uniform float blink;
   attribute vec2 articulation;
@@ -234,6 +237,7 @@ export async function createCamille(canvas) {
   let shiftAt = 0, phrase = 0, neck = 0
   let last = 0, nextBlink = 2.4, nodAt = -4, voiced = 0, lastVoice = -4
   let focus = 0, glance = 0, thinkingAt, nodSize = 0
+  let saccade = 0, saccadeTo = 0, saccadeAt = .8
   let smile = 0, surprise = 0, curious = 0, sympathy = 0
   let jaw = 0, round = 0, mask = 0, attention = 0, emphasis = 0, move = 1
   const start = performance.now()
@@ -358,7 +362,14 @@ export async function createCamille(canvas) {
       const limit = Math.min(0,-.044-angle.y-shift/distance)
       const arc = Math.max(limit,detail*neck)*(1-smoothstep(pitch,0,.055))
       const twist = sin(arc), recede = Math.cos(arc)-1
-      const gaze = (move*glance*.06-turn-.55*arc)*(1-blink)
+      // Eyes are never still. A saccade lands every .8-2.4 s, smaller while the
+      // mouth is busy so the gaze stays on the learner.
+      if (t>=saccadeAt) {
+        saccadeTo = (wobble(saccadeAt)-.5)*(speaking ? .16 : .3)
+        saccadeAt += .8+1.6*wobble(saccadeAt+3.7)
+      }
+      saccade = damp(saccade,saccadeTo,34,dt)
+      const gaze = (move*(glance*.06+saccade)-turn-.55*arc)*(1-blink)
       const squint = 2*smile+detail*smile+1.4*intent+2*amused
       const release = reaction-gasp+.5*intent-.55*detail*smile-.32*amused+.45*sympathy
       // The open-mouth exposure has naturally raised corners.
