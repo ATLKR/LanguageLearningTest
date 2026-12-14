@@ -270,7 +270,7 @@ export async function createCamille(canvas) {
       const relaxed = silent ? move*attention*(1-smile)*(1-gasp) : 0
       // Without the GPU the mouth follows the meter, but a spread vowel barely
       // drops the jaw while an open one does, so the spectrum scales the opening.
-      jaw = gpu ? gpu[0]/255 : damp(jaw,speaking ? Math.min(1,volume*1.27*(1.12-.62*vowel)) : gasp,26,dt)
+      jaw = gpu ? gpu[0]/255 : damp(jaw,speaking ? Math.min(1,volume*1.27*(1.14-.74*vowel)) : gasp,26,dt)
       round = damp(round,speaking ? jaw*(.55-vowel) : 0,19,dt)
       if (uniforms.atlas.value!==portrait) ready = damp(ready,1,15,dt)
       uniforms.neutral.value = ready*(1-smile)*(1-gasp)
