@@ -42,15 +42,17 @@ button, .primary {
 }
 button:disabled, label:has(input:disabled) { color: #6e756f; cursor: default }
 :focus-visible { outline: 3px solid var(--rust); outline-offset: 3px }
-header { min-height: 60px; border-bottom: 1px solid var(--line) }
-h1 { color: var(--teal); font: italic 2rem/1 var(--serif); letter-spacing: -.055em }
+header { min-height: 60px; border-bottom: 1px solid var(--line); flex-wrap: wrap }
+h1 { color: var(--teal); font: italic 2rem/1 var(--serif); letter-spacing: -.055em;
+  white-space: nowrap }
 .language { font-size: .83rem; font-weight: 600 }
 .language::before {
   content: ""; width: 18px; height: 12px; border-radius: 2px;
   background: linear-gradient(to right, #345b7e 33%, white 33% 67%, #bb6048 67%);
   box-shadow: 0 0 0 1px #193b3712;
 }
-#clock { display: none; font-variant-numeric: tabular-nums; font-weight: 650; letter-spacing: .05em }
+#clock { display: none; font-variant-numeric: tabular-nums; font-weight: 650;
+  letter-spacing: .05em; white-space: nowrap }
 #clock::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--rust) }
 main:has(#practice:not([hidden])) :is(.language, footer > :not(#diagnostics)), main:has(#settings[hidden]) .logout { display: none }
 main:has(#practice:not([hidden])) #clock { display: flex }
@@ -244,7 +246,6 @@ summary, .logout { padding-block: 9px }
 @media (max-width: 349px) {
   header, #clock { gap: 4px }
   h1 { font-size: 1.6rem }
-  h1, #clock { white-space: nowrap }
 }
 @media (max-width: 379px) {
   #lessonMode { font-size: .75rem; padding: 4px 7px }
