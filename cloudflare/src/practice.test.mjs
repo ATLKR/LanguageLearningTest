@@ -1680,3 +1680,29 @@ assert.equal(ui.micLevel.attributes["data-level"], "0");
 await ui.talk.onclick();
 ui.finish.onclick();
 assert.equal(ui.micLevel.attributes["data-live"], undefined);
+
+// A call whose socket never opened was refused, not interrupted. Parking it
+// would retry the same refusal for ten minutes, so it says why and stops.
+const firstTry = async () => {
+  disk.delete("camille.recap");
+  select();
+  ui.startMuted.checked = false;
+  ui.setup.onchange();
+  await ui.begin.onclick();
+  assert.equal(ui.practice.hidden, false);
+  ws.readyState = 3;
+  ws.onclose();
+  await new Promise(done => setImmediate(done));
+};
+const options = browser.fetch;
+browser.fetch = async () => ({ok:true, json:async () => ({owner:true, gemini:true, colab:true, linked:false})});
+await firstTry();
+assert.equal(ui.practice.hidden, true);
+assert.equal(ui.status.textContent, "Google 계정을 연결하면 GPU 립싱크로 시작할 수 있어요. 설정에서 연결해 주세요.");
+assert.equal(ui.begin.focused, true);
+browser.fetch = async () => ({ok:true, json:async () => ({owner:true, gemini:true, colab:true, linked:true})});
+await firstTry();
+assert.equal(ui.status.textContent, "수업을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요.");
+assert.equal(ui.practice.hidden, true);
+assert.equal(ui.begin.focused, true);
+browser.fetch = options;

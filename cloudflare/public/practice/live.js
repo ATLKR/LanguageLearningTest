@@ -584,6 +584,20 @@ function stop(message, replaced = false) {
   }
 }
 
+// The Worker refuses an upgrade with JSON (link_colab, provider_unavailable,
+// not_found) that a WebSocket cannot read. Ask the options endpoint what this
+// account can do, then say it plainly instead of waiting for a reconnection.
+async function refused(s) {
+  let options
+  try { options = await (await fetch('/api/options', {cache:'no-store'})).json() } catch { options = undefined }
+  if (active !== s) return
+  if (options?.colab && options.linked === false)
+    return stop('Google 계정을 연결하면 GPU 립싱크로 시작할 수 있어요. 설정에서 연결해 주세요.')
+  if (options && options.gemini === false && options.openai === false)
+    return stop('음성 모델이 설정되지 않았어요. 관리자에게 알려 주세요.')
+  stop('수업을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요.')
+}
+
 function detach(retry = false) {
   const s = active
   if (!s) return
@@ -1768,6 +1782,10 @@ async function start(saved, file) {
     ws.onclose = event => {
       if (active !== s) return
       if (event?.code === 4001) return stop('다른 화면에서 이 수업을 이어가고 있어요.', true)
+      // A first socket that never opened did not drop a call. Parking it would
+      // retry a refusal for ten minutes, so ask why and stop instead. A resumed
+      // lesson may still be waiting on the server, so it keeps its retries.
+      if (!s.rate && !s.attempts) return refused(s)
       detach(true)
     }
   } catch (error) {
