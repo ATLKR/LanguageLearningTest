@@ -1517,6 +1517,15 @@ ws.emit("caption",{role:"user",text:"Je prends un café."});
 ws.emit("caption",{role:"tutor",text:"Parfait, un café."});
 ui.finish.onclick();
 assert.equal(disk.get("camille.talk"), undefined);
+// The recap offers continuity where it just mattered, and one tap turns it on.
+assert.equal(ui.remember.hidden, false);
+ui.remember.onclick();
+assert.equal(disk.get("camille.keep"), "1");
+assert.equal(ui.keepTalk.checked, true);
+assert.equal(ui.remember.hidden, true);
+// With the switch already on the offer has nothing left to ask for.
+vm.runInContext("showRecap()", browser);
+assert.equal(ui.remember.hidden, true);
 ui.keepTalk.checked = true;
 ui.keepTalk.onchange();
 assert.equal(disk.get("camille.keep"), "1");

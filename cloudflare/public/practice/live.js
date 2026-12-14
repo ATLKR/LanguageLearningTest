@@ -272,6 +272,8 @@ function showRecap(entry, justNow = false) {
   $('recapLabel').hidden = !phrases.length
   $('recapLabel').textContent = phrases.length ? '다시 쓸 표현' : ''
   $('recapPhrases').textContent = phrases.map(phrase => '· ' + quote(phrase)).join('\n')
+  // Continuity is opt-in, so offer it where the learner just felt the value.
+  $('remember').hidden = !latest || $('keepTalk').checked
   showHistory(!!latest)
 }
 
@@ -400,11 +402,11 @@ $('sample').onchange = () => {
   clearCheckResult()
   update()
 }
-showRecap()
 restoreLevel()
 restoreSpeed()
 restoreTalk()
 restoreCaptions()
+showRecap()
 $('keepTalk').onchange = () => {
   const keep = $('keepTalk').checked
   try {
@@ -416,6 +418,11 @@ $('keepTalk').onchange = () => {
   } catch { /* Storage is optional. */ }
   if (keep) showTalk()
   else $('lastTalk').textContent = ''
+  $('remember').hidden = keep || $('recap').hidden
+}
+$('remember').onclick = () => {
+  $('keepTalk').checked = true
+  $('keepTalk').onchange()
 }
 loadOptions()
 

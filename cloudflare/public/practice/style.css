@@ -72,6 +72,11 @@ main:has(#practice:not([hidden])) #clock { display: flex }
 #recapPhrases { white-space: pre-line; color: var(--ink); font-weight: 550;
   padding-left: 10px; border-left: 2px solid var(--line) }
 #recapPhrases:empty { display: none }
+/* The recap is where continuity is worth offering: a quiet text button, not a
+   switch hidden inside a details block. */
+#remember { margin-top: 10px; padding: 0; border: 0; background: none; color: var(--teal);
+  font: inherit; font-size: .84rem; font-weight: 600; text-decoration: underline;
+  text-underline-offset: 4px; min-height: 34px; cursor: pointer }
 #screen {
   position: relative;
   container-type: inline-size;
