@@ -46,7 +46,9 @@ const fragmentShader = `
       float y = p.y - 778. + .11*x + .00116*x*x;
       vec2 rest = vec2(161.+.75*x, 93.7-.061*x-.00021*x*x+.75*y);
       vec2 quiet = mix(crop,rest,lips);
-      skin.rgb = mix(skin.rgb,texture2D(atlas,quiet/vec2(640.,192.)).rgb*.87,neutral*cheeks);
+      // The atlas crop is coarser than the portrait, so it only takes over as the lips part.
+      float opening = smoothstep(.02,.2,jaw);
+      skin.rgb = mix(skin.rgb,texture2D(atlas,quiet/vec2(640.,192.)).rgb*.87,neutral*cheeks*opening);
       if (rounded>0.) {
         // Sample each lip on its own side of the photographed opening.
         float rim = 1.-smoothstep(.63,1.,length(vec2(x/37.,y/27.)));
