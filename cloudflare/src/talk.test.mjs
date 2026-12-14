@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { talk } from "./talk.js";
 
-async function connect(t, renderer, provider = "gemini", continuous = false) {
+async function connect(t, renderer, provider = "gemini", continuous = false, analyze) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
   function socket() {
     return Object.assign(new EventTarget(), {
@@ -20,6 +20,7 @@ async function connect(t, renderer, provider = "gemini", continuous = false) {
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url !== "https://api.openai.com/v1/responses") return { status: 101, webSocket: upstream };
     turns.push(JSON.parse(init.body));
+    if (analyze) return analyze(init.signal);
     return Response.json({ status: "completed", output: [{
       type: "function_call", name: "teach", call_id: "reply",
       arguments: JSON.stringify({ mode: "conversation", transcript: "Salut", speech: "Bonjour !", expression: "smile", gesture: "wave" }),
@@ -149,6 +150,42 @@ test("continuous input stays open through reply, interruption, silence and turn 
   assert.equal(finish.mock.callCount(), 0);
   client.push({ type: "stop" });
   assert.equal(finish.mock.callCount(), 1);
+});
+
+// Holds one analysis open so a resuming utterance can cancel it mid-flight.
+const never = signal => new Promise((_, reject) => {
+  signal.addEventListener("abort", () => reject(new DOMException("Canceled", "AbortError")));
+});
+const clipBytes = turn => atob(turn.input.at(-1).content.find(c => c.type === "input_audio").audio_url.split(",")[1]).length;
+
+test("speech resuming after a pause keeps the cancelled clip for the next analysis", async t => {
+  const { client, turns } = await connect(t, null, "openai", true, never);
+  client.push({ type: "speech" });
+  client.push(new ArrayBuffer(1280));
+  client.push({ type: "pause" });
+  await tick();
+  client.push({ type: "speech" });
+  client.push(new ArrayBuffer(640));
+  client.push({ type: "pause" });
+  await tick();
+  assert.equal(turns.length, 2);
+  // The 8-packet pre-roll (1280) and the cancelled clip (1280) precede the resumed 640 bytes.
+  assert.equal(clipBytes(turns[1]), 3200);
+});
+
+test("a cut drops the cancelled clip instead of analyzing it later", async t => {
+  const { client, turns } = await connect(t, null, "openai", true, never);
+  client.push({ type: "speech" });
+  client.push(new ArrayBuffer(1280));
+  client.push({ type: "pause" });
+  await tick();
+  client.push({ type: "interrupt" });
+  client.push({ type: "speech" });
+  client.push(new ArrayBuffer(640));
+  client.push({ type: "pause" });
+  await tick();
+  assert.equal(turns.length, 2);
+  assert.equal(clipBytes(turns[1]), 640);
 });
 
 test("phone detach discards an unfinished Astra turn and its camera frames without losing voice", async t => {

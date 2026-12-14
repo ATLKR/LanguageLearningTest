@@ -20,6 +20,8 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   let camera = false, lastFrame = -Infinity, mode = "conversation";
   const frames = [], history = [], samples = [];
   let recording = false, recorded = 0, clipped = false, request, reading;
+  // Speech resuming after a pause can cancel an analysis mid-flight. Keep that audio for the next one.
+  let carry = "", analyzed = "";
 
   function setMode(next) {
     if (!modes.includes(next)) return false;
@@ -30,6 +32,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   }
 
   function interrupt(cut = false) {
+    if (cut) carry = analyzed = "";
     if (!gpt) {
       if (cut) {
         interrupted = "phone";
@@ -55,8 +58,12 @@ export async function openVoice(env, provider, emit, continuous = false, attache
 
   function speech() {
     if (!gpt || !talking || recording || closed) return;
+    // Resumed speech continues the same learner turn, so the cancelled clip is analyzed with it.
+    carry += analyzed;
+    // Half the cap leaves a packet to drop, so the 120 second trim never runs out of samples.
+    if (carry.length > 60 * 32000) carry = carry.slice(carry.length - 60 * 32000);
     interrupt();
-    recorded = samples.reduce((total, s) => total + s.length, 0);
+    recorded = carry.length + samples.reduce((total, s) => total + s.length, 0);
     clipped = false;
     recording = true;
   }
@@ -64,15 +71,16 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   async function pause() {
     if (!recording || closed) return;
     recording = false;
-    if (!samples.length) return;
+    if (!samples.length && !carry) return;
     const pausedAt = Date.now();
-    const audio = btoa(samples.splice(0).join(""));
+    const audio = analyzed = carry + samples.splice(0).join("");
+    carry = "";
     const current = request = new AbortController();
     const deadline = setTimeout(() => current.abort(), 30000);
     emit({ type: "thinking", active: true });
     try {
       const recent = frames.filter(f => Date.now() - f.at < 5000).map(f => f.data);
-      const result = await understand({ key, instructions: teacher, audio, frames: recent,
+      const result = await understand({ key, instructions: teacher, audio: btoa(audio), frames: recent,
         mode, history, signal: current.signal });
       if (closed || request !== current) return;
       setMode(result.mode);
@@ -114,6 +122,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       clearTimeout(deadline);
       if (request === current) {
         request = null;
+        analyzed = "";
         if (!closed && !reading) emit({ type: "thinking", active: false });
       }
     }
@@ -124,6 +133,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     closed = true;
     prefix = "";
     gemini = undefined;
+    carry = analyzed = "";
     request?.abort();
     samples.length = frames.length = history.length = 0;
     clearTimeout(deadline);
@@ -530,7 +540,7 @@ Speak only your reply to the learner in the language they request. For example, 
       if (gpt) {
         if (discard) recording = false;
         if (recording) void pause();
-        else samples.length = 0;
+        else { samples.length = 0; carry = ""; }
         return;
       }
       send({ realtimeInput: continuous ? { audioStreamEnd: true } : { activityEnd: {} } });
