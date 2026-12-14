@@ -242,6 +242,11 @@ summary, .logout { padding-block: 9px }
   overflow-y: auto;
   overscroll-behavior: contain;
   text-align: center;
+  /* A short exchange sits at the bottom of its box, next to the controls, the
+     way a call shows the newest line last. An auto margin collapses to zero
+     once the lines overflow, so the oldest line stays reachable. */
+  display: flex;
+  flex-direction: column;
   scrollbar-width: thin;
   /* A line scrolled under the top edge fades instead of being cut in half. */
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
@@ -250,6 +255,7 @@ summary, .logout { padding-block: 9px }
 /* Focus moves into the lesson when the start button leaves the page. The
    global ring would outline the whole call, so it takes the calmer teal. */
 #practice:focus-visible { outline-color: var(--teal); outline-offset: 6px; border-radius: 10px }
+#captionInner { margin-top: auto }
 #captions[aria-hidden=true] { visibility: hidden }
 #user { color: var(--muted); margin: 5px 0; font-size: .95rem }
 #lastTalk { white-space: pre-wrap; margin: 6px 0 0; font-family: inherit; font-size: .82rem;
@@ -337,7 +343,7 @@ summary, .logout { padding-block: 9px }
   .intro { font-size: .98rem; margin: 12px 0 30px }
   .toggle { min-height: 52px; font-size: 1rem }
   .options label { min-height: 54px }
-  #captions { height: clamp(160px, 30svh, 300px); margin-block: 20px }
+  #captions { height: clamp(150px, 24svh, 240px); margin-block: 20px }
   #tutor { font-size: 1.9rem }
   #status { font-size: 1.05rem }
   #begin { margin: 24px 0 12px; min-height: 58px }

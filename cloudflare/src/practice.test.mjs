@@ -1669,8 +1669,10 @@ browser.navigator.mediaDevices.getUserMedia = async options => options.video ? v
 await ui.begin.onclick();
 assert.equal(ui.practice.hidden, false);
 ws.emit("ready",{gpu:false,rate:16000});
-assert.equal(ui.micLevel.attributes["data-live"], "");
+// Silence shows nothing at all: the bars only claim a level when there is one.
+assert.equal(ui.micLevel.attributes?.["data-live"], undefined);
 mic(12000);
+assert.equal(ui.micLevel.attributes["data-live"], "");
 assert.equal(ui.micLevel.attributes["data-level"], "3");
 mic(2000);
 assert.equal(ui.micLevel.attributes["data-level"], "2");
@@ -1678,6 +1680,7 @@ mic(1200);
 assert.equal(ui.micLevel.attributes["data-level"], "1");
 mic(200);
 assert.equal(ui.micLevel.attributes["data-level"], "0");
+assert.equal(ui.micLevel.attributes["data-live"], undefined);
 await ui.talk.onclick();
 ui.finish.onclick();
 assert.equal(ui.micLevel.attributes["data-live"], undefined);

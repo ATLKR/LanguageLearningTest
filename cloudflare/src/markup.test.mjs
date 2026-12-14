@@ -36,3 +36,8 @@ for (const [, attrs] of html.matchAll(/<img([^>]*)>/g)) {
   assert.ok(/\balt=/.test(attrs), "an image has no alt: " + attrs.trim());
 }
 
+// The caption box leans on this wrapper: it takes the auto top margin that
+// parks a short exchange at the bottom, so both lines must stay inside it.
+const captions = html.match(/<div id="captions"[^>]*>([\s\S]*?)<\/div>\s*<\/div>/)?.[1] || "";
+assert.match(captions, /<div id="captionInner">[\s\S]*id="user"[\s\S]*id="tutor"/, "captions lost their wrapper");
+

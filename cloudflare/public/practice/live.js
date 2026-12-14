@@ -972,10 +972,12 @@ let micMeterStep = -1
 function micMeter(s) {
   const el = $('micLevel')
   const live = Boolean(s && s.rate && !s.muted)
-  if (live) el.setAttribute('data-live', '')
-  else el.removeAttribute('data-live')
   const level = live ? s.input || 0 : 0
   const step = level > .12 ? 3 : level > .05 ? 2 : level > .015 ? 1 : 0
+  // A silent room shows nothing: three stubs under a centred status line read as
+  // an ellipsis. The bars appear when the learner actually makes a sound.
+  if (live && step) el.setAttribute('data-live', '')
+  else el.removeAttribute('data-live')
   if (step === micMeterStep) return
   micMeterStep = step
   el.setAttribute('data-level', String(step))
