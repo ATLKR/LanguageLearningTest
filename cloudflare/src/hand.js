@@ -229,7 +229,8 @@ function geometry() {
       const x = Math.min(0,y)*.13 - 8*smoothstep(-y,18,92)
       p.set(c*x-s*y, s*x+c*y, Math.min(0,y)*.07)
       u.set(c,s,0)
-      ring(rx,rz,y===0 ? .83 : 1,-1,palm[i])
+      // The sleeve shades the forearm, and the window falls off below the wrist.
+      ring(rx,rz,y>=0 ? (y===0 ? .83 : 1) : .83-.22*Math.min(1,-y/285),-1,palm[i])
     })
     for (const web of webs) {
       p.fromBufferAttribute(position,web[0])
