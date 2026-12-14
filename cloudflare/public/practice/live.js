@@ -3,6 +3,7 @@ const status = text => { $('status').textContent = text }
 const choice = () => document.querySelector('input[name=model]:checked')
 let active, parked, scene, preview, speed = 1, gpuReady = false
 const roomKey = 'camille.room', recapKey = 'camille.recap', levelKey = 'camille.level'
+const speedKey = 'camille.speed', speeds = [1, .75]
 const levels = ['a1', 'b1', 'b2'], levelNames = { a1:'A1–A2', b1:'B1', b2:'B2–C1' }
 const level = () => document.querySelector('input[name=level]:checked')?.value || 'a1'
 
@@ -12,6 +13,19 @@ function restoreLevel() {
   try { saved = localStorage.getItem(levelKey) } catch { return }
   if (!levels.includes(saved)) return
   for (const radio of document.querySelectorAll('input[name=level]')) radio.checked = radio.value === saved
+}
+
+// A learner who needs the slow read needs it every visit, so the choice outlives
+// the tab. Only the two offered rates are honoured.
+function showSpeed() {
+  $('speed').textContent = speed === 1 ? '1.0×' : '0.75×'
+}
+function restoreSpeed() {
+  let saved
+  try { saved = Number(localStorage.getItem(speedKey)) } catch { return }
+  if (!speeds.includes(saved)) return
+  speed = saved
+  showSpeed()
 }
 
 // The fallback face has no phonemes, so two weighed bands stand in for what the
@@ -279,6 +293,7 @@ $('sample').onchange = () => {
 }
 showRecap()
 restoreLevel()
+restoreSpeed()
 loadOptions()
 
 const connections = {
@@ -865,8 +880,9 @@ $('subs').onclick = () => {
   $('subs').textContent = hide ? '자막 꺼짐' : '자막 켜짐'
 }
 $('speed').onclick = () => {
-  speed = speed === 1 ? 0.75 : 1
-  $('speed').textContent = speed === 1 ? '1.0×' : '0.75×'
+  speed = speed === 1 ? .75 : 1
+  showSpeed()
+  try { localStorage.setItem(speedKey, String(speed)) } catch { /* Storage is optional. */ }
 }
 
 const maxFrameLag = .12 // Seconds behind the audio clock. Never delay speech for video.

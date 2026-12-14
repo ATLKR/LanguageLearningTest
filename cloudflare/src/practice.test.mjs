@@ -1448,6 +1448,22 @@ disk.set("camille.level", "zz");
 vm.runInContext("restoreLevel()", browser);
 assert.equal(vm.runInContext("level()", browser), "b1");
 
+// The slow read is a need, not a mood: it survives the tab and the page reload.
+disk.set("camille.speed", "0.75");
+vm.runInContext("restoreSpeed()", browser);
+assert.equal(vm.runInContext("speed", browser), 0.75);
+assert.equal(ui.speed.textContent, "0.75×");
+disk.set("camille.speed", "0.5");
+vm.runInContext("restoreSpeed()", browser);
+assert.equal(vm.runInContext("speed", browser), 0.75);
+vm.runInContext("speed = 1", browser);
+ui.speed.onclick();
+assert.equal(disk.get("camille.speed"), "0.75");
+assert.equal(ui.speed.textContent, "0.75×");
+ui.speed.onclick();
+assert.equal(disk.get("camille.speed"), "1");
+assert.equal(ui.speed.textContent, "1.0×");
+
 // A recap older than a week is history, not a reminder.
 const showRecap = vm.runInContext("showRecap", browser);
 disk.set("camille.recap", JSON.stringify([{ at: Date.now() - 8 * 24 * 60 * 60 * 1000, ms: 60000, turns: 2 }]));
