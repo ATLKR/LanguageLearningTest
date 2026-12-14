@@ -280,7 +280,10 @@ export async function createCamille(canvas) {
       // influence). Subtracting jaw motion avoids mistaking an open /a/ for /u/.
       const centre = points[13]
       const protrusion = gpu ? ((gpu[centre.offset+2]-128)/2-jaw*centre.dz)/22 : round*3.5
-      const coverage = gpu ? THREE.MathUtils.clamp((protrusion-.04)/.66,0,1) : smoothstep(protrusion,.22,.65)
+      // Without phonemes the spectrum cannot tell an open /a/ from a rounded /u/,
+      // and the pursed crop has no teeth, so it only covers a small, dark opening.
+      const coverage = gpu ? THREE.MathUtils.clamp((protrusion-.04)/.66,0,1)
+        : (1-smoothstep(jaw,.28,.45))*(1-smoothstep(vowel,.16,.4))
       // Without phonemes the crop swap lands mid-syllable, so fade it over ~200 ms.
       if (!gpu) mask = damp(mask, coverage, 11, dt)
       const rounded = uniforms.rounded.value = ready*(gpu ? coverage : mask)*smoothstep(jaw,.02,.12)

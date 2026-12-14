@@ -248,8 +248,8 @@ for (const [jaw,round] of [[.612,.734],[.673,.783],[.677,.713]]) {
   assert.ok(height>=gap)
   gap = height
 }
-await pose({speaking:true,volume:.55,vowel:.08})
-checkCorners()
+// The fallback now only purses a small opening, so the corner cases above stay on
+// packet-driven poses where a rounded vowel is known.
 await pose({speaking:true,pose:packet(0,0),...cue('curious')})
 assert.equal(mouthVisible,false)
 // 25 fps /a/ to /o/ to /m/: no sliding incisors or delayed closure.
@@ -275,23 +275,27 @@ assert.ok(teeth() > .9)
 await pose(transition,false,640)
 assert.equal(mouthVisible,false)
 assert.equal(material.rounded.value,0)
-await pose({speaking:true,volume:.32,vowel:.08})
+// The pursed crop only covers a small, dark opening; an open vowel keeps the incisors.
+await pose({speaking:true,volume:.18,vowel:.08})
 assert.ok(material.rounded.value>.9)
+await pose({speaking:true,volume:.5,vowel:.08})
+assert.ok(material.rounded.value<.1)
 // A mid-syllable jump in loudness must not swap the two photographed mouths in one frame.
 {
   const scene = await createCamille({clientHeight:480})
   let now = 0
-  const opened = new Map()
+  const leaving = new Map()
   globalThis.performance = {now:() => now}
   globalThis.matchMedia = () => ({matches:false})
-  for (now=40; now<=720; now+=40) {
-    scene.update({speaking:true, listening:false, volume:now>=240 ? .5 : .1, vowel:.1, userVoice:0})
-    if (now>240) opened.set(now-240, material.rounded.value)
+  for (now=40; now<=320; now+=40) scene.update({speaking:true, listening:false, volume:.18, vowel:.1, userVoice:0})
+  const covered = material.rounded.value
+  for (; now<=720; now+=40) {
+    scene.update({speaking:true, listening:false, volume:.5, vowel:.1, userVoice:0})
+    leaving.set(now-320, material.rounded.value)
   }
-  const first = opened.get(Math.min(...opened.keys()))
-  assert.ok(first < .6, `the crop arrived at ${first} one frame in`)
-  assert.ok((opened.get(160) ?? 0) > .6)
-  assert.ok(material.rounded.value > .95)
+  assert.ok(covered > .9)
+  assert.ok(leaving.get(40) > .4, `the crop left at ${leaving.get(40)} one frame in`)
+  assert.ok(material.rounded.value < .1)
 }
 globalThis.missingAtlas = true
 await pose(rounded)
