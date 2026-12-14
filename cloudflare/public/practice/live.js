@@ -257,7 +257,9 @@ function historyLine(entry) {
   // An entry can arrive without a date; a leading separator would look broken.
   const when = Number.isFinite(at.getTime()) && at.getTime()
     ? (at.getMonth() + 1) + '월 ' + at.getDate() + '일' : ''
-  const parts = [when, Math.max(1, Math.round(Number(entry?.ms || 0) / 60000)) + '분']
+  // The list is a record of practice: the level is what a learner tracks.
+  const parts = [when, levelNames[entry?.level] || '',
+    Math.max(1, Math.round(Number(entry?.ms || 0) / 60000)) + '분']
   if (Number(entry?.turns)) parts.push(entry.turns + '번 주고받음')
   if (Array.isArray(entry?.phrases) && entry.phrases[0]) parts.push('« ' + entry.phrases[0] + ' »')
   return parts.filter(Boolean).join(' · ')

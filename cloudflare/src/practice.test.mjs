@@ -1554,8 +1554,8 @@ vm.runInContext("showRecap()", browser);
 assert.equal(ui.history.hidden, false);
 assert.equal(ui.historyCount.textContent, "2회");
 assert.equal(ui.recapList.textContent, [
-  label(older[1]) + " · 15분 · 12번 주고받음",
-  label(older[0]) + " · 10분 · 8번 주고받음 · « une boulangerie »",
+  label(older[1]) + " · B1 · 15분 · 12번 주고받음",
+  label(older[0]) + " · B1 · 10분 · 8번 주고받음 · « une boulangerie »",
 ].join("\n"));
 // One call is already the recap line, so the list stays folded.
 disk.set("camille.recap", JSON.stringify([{ at: back(1), ms: 300000, turns: 4 }]));
@@ -1572,6 +1572,7 @@ assert.equal(ui.history.hidden, false);
 assert.equal(ui.historyCount.textContent, "2회");
 // A stored call without a date still reads as one line.
 assert.equal(vm.runInContext("historyLine({ ms: 60000 })", browser), "1분");
+assert.equal(vm.runInContext("historyLine({ ms: 60000, level: 'b2' })", browser), "B2–C1 · 1분");
 
 // The chosen level survives a visit: the Worker ignores unknown ones, the page restores it.
 disk.set("camille.level", "b1");
