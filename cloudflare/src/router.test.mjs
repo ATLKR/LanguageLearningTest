@@ -44,6 +44,12 @@ test("the shell redirects, and API answers never leak past their guard", async (
   const health = await get("/healthz");
   assert.deepEqual(await health.json(), { ok: true });
 
+  // The page is public; the lessons are not. Crawlers are told so twice.
+  const robots = await get("/robots.txt");
+  assert.equal(robots.status, 200);
+  assert.match(robots.headers.get("content-type"), /text\/plain/);
+  assert.equal(await robots.text(), "User-agent: *\nDisallow: /\n");
+
   // A different origin is refused before anything else runs.
   const other = await worker.fetch(new Request("https://other.example/api/live"), { ...env, PUBLIC_ORIGIN: "https://tutor.example" });
   assert.equal(other.status, 403);

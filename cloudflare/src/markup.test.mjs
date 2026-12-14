@@ -7,6 +7,10 @@ const read = name => readFileSync(new URL("../public/practice/" + name, import.m
 const html = read("index.html");
 const live = read("live.js");
 
+// A personal app has no business in an index, and the page repeats what
+// /robots.txt already says.
+assert.match(html, /<meta name="robots" content="noindex, nofollow">/);
+
 const all = [...html.matchAll(/ id="([\w-]+)"/g)].map(([, id]) => id);
 const ids = new Set(all);
 assert.deepEqual(all.filter((id, at) => all.indexOf(id) !== at), [], "duplicate ids");

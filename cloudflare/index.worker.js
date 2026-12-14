@@ -16,6 +16,12 @@ export default {
       console.log({ event: "worker.health" });
       return json({ ok: true });
     }
+    // The practice page is served without a session, so a crawler can reach it
+    // even though the lessons cannot start without an account.
+    if (path === "/robots.txt") {
+      return new Response("User-agent: *\nDisallow: /\n",
+        { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" } });
+    }
     if (url.origin !== env.PUBLIC_ORIGIN) return json({ error: "invalid_origin" }, 403);
     if (path.startsWith("/api/cache/")) return cacheRequest(request, env);
     const stop = path === "/api/live/stop";
