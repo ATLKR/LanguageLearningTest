@@ -254,6 +254,7 @@ summary, .logout { padding-block: 9px }
      once the lines overflow, so the oldest line stays reachable. */
   display: flex;
   flex-direction: column;
+  position: relative;
   scrollbar-width: thin;
   /* A line scrolled under the top edge fades instead of being cut in half. */
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
@@ -263,6 +264,10 @@ summary, .logout { padding-block: 9px }
    global ring would outline the whole call, so it takes the calmer teal. */
 #practice:focus-visible { outline-color: var(--teal); outline-offset: 6px; border-radius: 10px }
 #captionInner { margin-top: auto }
+/* Only a screen reader sees this: it carries each finished line, because the
+   streaming captions above change on every fragment. */
+#announce { position: absolute; top: 0; left: 0; width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 #captions[aria-hidden=true] { visibility: hidden }
 #user { color: var(--muted); margin: 5px 0; font-size: .95rem }
 #lastTalk { white-space: pre-wrap; margin: 6px 0 0; font-family: inherit; font-size: .82rem;

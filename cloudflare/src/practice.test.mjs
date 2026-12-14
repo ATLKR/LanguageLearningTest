@@ -1497,6 +1497,13 @@ select();
 await ui.begin.onclick();
 ws.emit("ready",{gpu:false,rate:16000});
 ws.emit("caption",{role:"tutor",text:"On dit plutôt « une boulangerie » et « s il vous plaît »."});
+// A finished line reaches a screen reader whole, labelled by who said it.
+vm.runInContext("note(active, 'user', '  Bonjour  ')", browser);
+assert.equal(ui.announce.textContent, "나: Bonjour");
+vm.runInContext("note(active, 'tutor', 'Salut !')", browser);
+assert.equal(ui.announce.textContent, "Camille: Salut !");
+vm.runInContext("note(active, 'user', '   ')", browser);
+assert.equal(ui.announce.textContent, "");
 ui.finish.onclick();
 const keptPhrases = JSON.parse(disk.get("camille.recap")).at(-1);
 assert.deepEqual(keptPhrases.phrases, ["une boulangerie", "s il vous plaît"]);

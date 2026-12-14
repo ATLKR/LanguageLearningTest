@@ -215,6 +215,9 @@ function recapPhrases(list) {
 // not stored, so this only runs when the learner switched it on, and the log is
 // capped so a long lesson cannot fill the browser.
 function note(s, role, text) {
+  // The line just finished, so a screen reader gets it whole.
+  $('announce').textContent = (text || '').trim()
+    ? (role === 'user' ? '나: ' : 'Camille: ') + (text || '').trim() : ''
   const line = (text || '').replace(/\s+/g, ' ').trim()
   if (!s || !line) return
   s.log ||= []
