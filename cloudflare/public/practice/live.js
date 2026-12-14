@@ -7,7 +7,7 @@ const tab = text => { document.title = text || TAB }
 const choice = () => document.querySelector('input[name=model]:checked')
 let active, parked, scene, preview, speed = 1, gpuReady = false
 const roomKey = 'camille.room', recapKey = 'camille.recap', levelKey = 'camille.level'
-const talkKey = 'camille.talk', keepKey = 'camille.keep'
+const talkKey = 'camille.talk', keepKey = 'camille.keep', captionsKey = 'camille.captions'
 const speedKey = 'camille.speed', speeds = [1, .75]
 const levels = ['a1', 'b1', 'b2'], levelNames = { a1:'A1–A2', b1:'B1', b2:'B2–C1' }
 const level = () => document.querySelector('input[name=level]:checked')?.value || 'a1'
@@ -394,6 +394,7 @@ showRecap()
 restoreLevel()
 restoreSpeed()
 restoreTalk()
+restoreCaptions()
 $('keepTalk').onchange = () => {
   const keep = $('keepTalk').checked
   try {
@@ -753,10 +754,13 @@ $('camera').onclick = async () => {
   }
 }
 
+// Camille picks the teaching mode herself, so the chip says so and names it in
+// the language of the rest of the page.
+const modeNames = {calm:'차분', conversation:'대화', immersion:'몰입'}
 function showMode(s, mode) {
-  if (!['calm','conversation','immersion'].includes(mode)) return
+  if (!modeNames[mode]) return
   s.mode = mode
-  $('lessonMode').textContent = '자동 · ' + mode[0].toUpperCase() + mode.slice(1)
+  $('lessonMode').textContent = '자동 · ' + modeNames[mode]
   $('lessonMode').hidden = false
 }
 
@@ -1040,11 +1044,22 @@ function followCaptions() {
 }
 new ResizeObserver(followCaptions).observe(captions)
 
+// Captions are a preference, not a per-lesson choice: a learner who reads better
+// without them should not have to turn them off on every visit.
+function setCaptions(on) {
+  $('captions').setAttribute('aria-hidden', String(!on))
+  $('subs').setAttribute('aria-pressed', String(on))
+  $('subs').textContent = on ? '자막 켜짐' : '자막 꺼짐'
+}
+function restoreCaptions() {
+  let off = false
+  try { off = localStorage.getItem(captionsKey) === '0' } catch { /* Storage is optional. */ }
+  setCaptions(!off)
+}
 $('subs').onclick = () => {
-  const hide = $('subs').getAttribute('aria-pressed') === 'true'
-  $('captions').setAttribute('aria-hidden', String(hide))
-  $('subs').setAttribute('aria-pressed', String(!hide))
-  $('subs').textContent = hide ? '자막 꺼짐' : '자막 켜짐'
+  const on = $('subs').getAttribute('aria-pressed') === 'true'
+  setCaptions(!on)
+  try { localStorage.setItem(captionsKey, on ? '0' : '1') } catch { /* Storage is optional. */ }
 }
 $('speed').onclick = () => {
   speed = speed === 1 ? .75 : 1

@@ -10,7 +10,8 @@ const ui = Object.fromEntries([...read("index.html").matchAll(/ id="(\w+)"/g)].m
   id, { textContent:"", classList:{toggle:noop, remove:noop}, removeAttribute:noop,
     focus(position) { this.focused = position === undefined ? true : position.preventScroll === true },
     contains: () => false,
-    setAttribute:(name, value) => { ui[id].attributes ||= {}; ui[id].attributes[name] = value } },
+    setAttribute:(name, value) => { ui[id].attributes ||= {}; ui[id].attributes[name] = value },
+    getAttribute(name) { return this.attributes?.[name] ?? null } },
 ]));
 // A data attribute that can come and go, as in the DOM.
 ui.micLevel.removeAttribute = function(name) { delete this.attributes?.[name] };
@@ -381,7 +382,7 @@ ws.emit("mode", {mode:"calm"});
 ws.emit("mode", {mode:"unknown"});
 frame();
 assert.equal(mode, "calm");
-assert.match(ui.lessonMode.textContent, /Calm/);
+assert.equal(ui.lessonMode.textContent, "자동 · 차분");
 const links = [];
 ui.sources.append = a => links.push(a);
 ws.emit("sources", {links:[{url:"javascript:alert()"}, {url:"https://example.com/", title:"Test"}]});
@@ -1706,3 +1707,19 @@ assert.equal(ui.status.textContent, "수업을 시작하지 못했어요. 잠시
 assert.equal(ui.practice.hidden, true);
 assert.equal(ui.begin.focused, true);
 browser.fetch = options;
+
+// Captions are a preference, so they survive the next visit.
+disk.set("camille.captions", "0");
+vm.runInContext("restoreCaptions()", browser);
+assert.equal(ui.captions.attributes["aria-hidden"], "true");
+assert.equal(ui.subs.attributes["aria-pressed"], "false");
+assert.equal(ui.subs.textContent, "자막 꺼짐");
+ui.subs.onclick();
+assert.equal(disk.get("camille.captions"), "1");
+assert.equal(ui.captions.attributes["aria-hidden"], "false");
+assert.equal(ui.subs.textContent, "자막 켜짐");
+ui.subs.onclick();
+assert.equal(disk.get("camille.captions"), "0");
+disk.delete("camille.captions");
+vm.runInContext("restoreCaptions()", browser);
+assert.equal(ui.subs.attributes["aria-pressed"], "true");
