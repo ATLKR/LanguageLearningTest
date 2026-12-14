@@ -3,6 +3,7 @@ const status = text => { $('status').textContent = text }
 const choice = () => document.querySelector('input[name=model]:checked')
 let active, parked, scene, preview, speed = 1, gpuReady = false
 const roomKey = 'camille.room', recapKey = 'camille.recap', levelKey = 'camille.level'
+const talkKey = 'camille.talk', keepKey = 'camille.keep'
 const speedKey = 'camille.speed', speeds = [1, .75]
 const levels = ['a1', 'b1', 'b2'], levelNames = { a1:'A1–A2', b1:'B1', b2:'B2–C1' }
 const level = () => document.querySelector('input[name=level]:checked')?.value || 'a1'
@@ -188,6 +189,39 @@ function recapText({ ms = 0, turns = 0, line = '', said = '', phrases = [], leve
     (said ? '\n나: « ' + said + ' »' : '') + kept
 }
 
+// A lesson transcript is opt-in: the privacy note promises the conversation is
+// not stored, so this only runs when the learner switched it on, and the log is
+// capped so a long lesson cannot fill the browser.
+function note(s, role, text) {
+  const line = (text || '').replace(/\s+/g, ' ').trim()
+  if (!s || !line) return
+  s.log ||= []
+  const last = s.log.at(-1)
+  if (last && last.role === role && last.text === line) return
+  s.log.push({ role, text: line })
+  if (s.log.length > 80) s.log.splice(0, s.log.length - 80)
+}
+
+function showTalk() {
+  let kept = []
+  try { kept = JSON.parse(localStorage.getItem(talkKey)) || [] } catch { kept = [] }
+  const lines = (Array.isArray(kept) ? kept : []).filter(line =>
+    line && (line.role === 'user' || line.role === 'tutor') && typeof line.text === 'string')
+  $('lastTalk').textContent = lines.slice(-60)
+    .map(line => (line.role === 'user' ? '나: ' : 'Camille: ') + line.text).join('\n')
+}
+
+function restoreTalk() {
+  let keep = false
+  try { keep = localStorage.getItem(keepKey) === '1' } catch { /* Storage is optional. */ }
+  $('keepTalk').checked = keep
+  if (!keep) {
+    try { localStorage.removeItem(talkKey) } catch { /* Storage is optional. */ }
+    return
+  }
+  showTalk()
+}
+
 // Camille names the phrase she is teaching in guillemets. Those are the lines
 // worth keeping from a lesson, so the recap carries them into the next visit.
 const quoted = text => [...String(text).matchAll(/«\s*([^»]{2,60}?)\s*»/g)]
@@ -305,6 +339,19 @@ $('sample').onchange = () => {
 showRecap()
 restoreLevel()
 restoreSpeed()
+restoreTalk()
+$('keepTalk').onchange = () => {
+  const keep = $('keepTalk').checked
+  try {
+    if (keep) localStorage.setItem(keepKey, '1')
+    else {
+      localStorage.setItem(keepKey, '0')
+      localStorage.removeItem(talkKey)
+    }
+  } catch { /* Storage is optional. */ }
+  if (keep) showTalk()
+  else $('lastTalk').textContent = ''
+}
 loadOptions()
 
 const connections = {
@@ -446,6 +493,12 @@ function stop(message, replaced = false) {
     saveRecap({ at: Date.now(), ms: performance.now() - s.started, turns: s.turns || 0,
       level: s.stage, line: clean($('tutor').textContent), said: clean(s.said),
       phrases: (s.phrases || []).map(clean) })
+    note(s, 'user', $('user').textContent)
+    note(s, 'tutor', $('tutor').textContent)
+    if ($('keepTalk').checked && s.log?.length) {
+      try { localStorage.setItem(talkKey, JSON.stringify(s.log.slice(-60))) } catch { /* optional */ }
+      showTalk()
+    }
   }
   const offline = s.ws?.readyState !== WebSocket.OPEN
   if (active) disconnect(s, 'stop')
@@ -1274,10 +1327,12 @@ function receive(s, msg) {
       const queuedTail = !s.turn && s.sources.size
       if (msg.role === 'user' && s.nextUser && !queuedTail) {
         s.nextUser = false
+        note(s, 'user', $('user').textContent)
         $('user').textContent = ''
         $('sources').hidden = true
       } else if (msg.role === 'tutor' && s.nextTutor && !queuedTail) {
         if (s.nextUser) $('user').textContent = ''
+        note(s, 'tutor', $('tutor').textContent)
         $('tutor').textContent = ''
         pinned = true
         s.nextUser = s.nextTutor = false

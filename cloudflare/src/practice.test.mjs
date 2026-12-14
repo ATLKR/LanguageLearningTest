@@ -1484,6 +1484,44 @@ const keptPhrases = JSON.parse(disk.get("camille.recap")).at(-1);
 assert.deepEqual(keptPhrases.phrases, ["une boulangerie", "s il vous plaît"]);
 assert.match(ui.recap.textContent, /\n표현: « une boulangerie » · « s il vous plaît »$/);
 
+// A transcript is opt-in: nothing is stored unless the learner asks for it.
+disk.delete("camille.talk");
+disk.delete("camille.keep");
+ui.keepTalk.checked = false;
+await ui.begin.onclick();
+assert.equal(ui.practice.hidden, false);
+ws.emit("ready",{gpu:false,rate:16000});
+ws.emit("caption",{role:"user",text:"Je prends un café."});
+ws.emit("caption",{role:"tutor",text:"Parfait, un café."});
+ui.finish.onclick();
+assert.equal(disk.get("camille.talk"), undefined);
+ui.keepTalk.checked = true;
+ui.keepTalk.onchange();
+assert.equal(disk.get("camille.keep"), "1");
+await ui.begin.onclick();
+assert.equal(ui.practice.hidden, false);
+ws.emit("ready",{gpu:false,rate:16000});
+ws.emit("caption",{role:"user",text:"Je prends un thé."});
+ws.emit("caption",{role:"tutor",text:"Très bien, un thé."});
+ui.finish.onclick();
+const keptTalk = JSON.parse(disk.get("camille.talk"));
+assert.deepEqual(keptTalk.map(line => line.role), ["user", "tutor"]);
+assert.equal(keptTalk[0].text, "Je prends un thé.");
+assert.equal(keptTalk[1].text, "Très bien, un thé.");
+assert.equal(ui.lastTalk.textContent, "나: Je prends un thé.\nCamille: Très bien, un thé.");
+// Switching it off forgets what was kept.
+ui.keepTalk.checked = false;
+ui.keepTalk.onchange();
+assert.equal(disk.get("camille.talk"), undefined);
+assert.equal(ui.lastTalk.textContent, "");
+
+// A transcript left behind by an off switch is not kept on disk either.
+disk.set("camille.talk", JSON.stringify([{ role:"user", text:"Je pars." }]));
+disk.set("camille.keep", "0");
+vm.runInContext("restoreTalk()", browser);
+assert.equal(disk.get("camille.talk"), undefined);
+assert.equal(ui.keepTalk.checked, false);
+
 // The chosen level survives a visit: the Worker ignores unknown ones, the page restores it.
 disk.set("camille.level", "b1");
 vm.runInContext("restoreLevel()", browser);
