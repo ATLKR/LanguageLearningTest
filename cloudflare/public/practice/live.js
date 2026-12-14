@@ -554,7 +554,10 @@ function micPacket(s, data) {
       if (!overlap && s.cue?.gesture === 'none') s.cue = null
       send(s, 'speech')
     }
-    if (s.recording && s.silence >= (s.mode === 'calm' ? 35 : s.mode === 'immersion' ? 16 : 24)) {
+    // The paid one-shot check replays a fixed clip, so it keeps its calibrated
+    // 960 ms. A live lesson ends the turn earlier; the Worker keeps the cancelled clip.
+    const pause = s.mode === 'calm' ? 35 : s.mode === 'immersion' ? 16 : s.check ? 24 : 18
+    if (s.recording && s.silence >= pause) {
       s.recording = false
       send(s, 'pause', {silence: s.silence})
     }

@@ -347,7 +347,7 @@ assert.deepEqual(ws.sent, ["start","camera","video"]);
 assert.equal(ws.last.type, "video");
 mic(3200); mic(3200); mic(3200);
 assert.equal(ws.last.type, "speech");
-for (let i=0; i<24; i++) mic(0);
+for (let i=0; i<18; i++) mic(0);
 assert.equal(ws.last.type, "pause");
 ws.emit("thinking", {active:true});
 assert.equal(ui.cut.hidden, false);
