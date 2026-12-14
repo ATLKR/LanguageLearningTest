@@ -10,6 +10,7 @@ const ui = Object.fromEntries([...read("index.html").matchAll(/ id="(\w+)"/g)].m
   id, { textContent:"", classList:{toggle:noop, remove:noop}, removeAttribute:noop },
 ]));
 const provider = { value:"gemini" };
+const radios = [{ value:"a1", checked:true }, { value:"b1", checked:false }, { value:"b2", checked:false }];
 const track = { stop:noop };
 let permissions = 0, ws, ctx, port, frame, pose, mode, cue;
 const played = [];
@@ -54,7 +55,14 @@ const browser = vm.createContext({
   localStorage:{setItem:(k,v) => disk.set(k,v), getItem:k => disk.get(k), removeItem:k => disk.delete(k)},
   AudioContext, WebSocket, URL, Blob, TextEncoder, atob, performance, location:{href:"https://example.com/", protocol:"https:"},
   AudioWorkletNode:class { port = port = {postMessage:noop}; connect() {} },
-  document:{ getElementById:id => ui[id], querySelector:() => provider, querySelectorAll:() => [provider],
+  document:{ getElementById:id => ui[id],
+    querySelector:sel => {
+      if (!sel.includes('level')) return provider
+      if (sel.includes(':checked')) return radios.find(radio => radio.checked)
+      const value = /value="(\w+)"/.exec(sel)?.[1]
+      return radios.find(radio => radio.value === value)
+    },
+    querySelectorAll:sel => sel.includes('level') ? radios : [provider],
     addEventListener:(type, fn) => { events[type] = fn; } },
   window:{addEventListener:(type, fn) => { events[type] = fn; }, scrollY:65, scrollTo(x,y){ this.scrollY = y; }},
   ResizeObserver:class { constructor(fn){ this.observe = el => { el.resize = fn; }; } },
@@ -85,6 +93,7 @@ ui.setup.onchange();
 await ui.begin.onclick();
 assert.equal(browser.window.scrollY, 0);
 assert.equal(ws.url.searchParams.get("continuous"), "1");
+assert.equal(ws.url.searchParams.get("level"), "a1");
 ws.emit("ready", {rate:24000, gpu:true});
 assert.equal(permissions, 0);
 assert.deepEqual(ws.sent, []);
@@ -1350,3 +1359,11 @@ assert.deepEqual(JSON.parse(disk.get("camille.recap"))[0].line, "Bonjour !");
 // Only the five most recent lessons are kept.
 for (let i = 0; i < 7; i++) saveRecap({ at: i, ms: 60000 });
 assert.equal(JSON.parse(disk.get("camille.recap")).length, 5);
+
+// The chosen level survives a visit: the Worker ignores unknown ones, the page restores it.
+disk.set("camille.level", "b1");
+vm.runInContext("restoreLevel()", browser);
+assert.equal(vm.runInContext("level()", browser), "b1");
+disk.set("camille.level", "zz");
+vm.runInContext("restoreLevel()", browser);
+assert.equal(vm.runInContext("level()", browser), "b1");

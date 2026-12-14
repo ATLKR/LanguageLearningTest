@@ -1,5 +1,5 @@
 import { upgrade } from "./socket.js";
-import { teacher, modes, reactions } from "./teacher.js";
+import { teacher, levelNote, modes, reactions } from "./teacher.js";
 import { AstraError, understand } from "./astra.js";
 import { tools, handleTools } from "./gemini.js";
 
@@ -29,8 +29,9 @@ function trim(audio, silence) {
 }
 
 // The browser sends paced 16 kHz PCM. Only Astra sees learner media on the OpenAI path.
-export async function openVoice(env, provider, emit, continuous = false, attached = () => true, seed = []) {
+export async function openVoice(env, provider, emit, continuous = false, attached = () => true, seed = [], level = "") {
   const gpt = provider === "openai";
+  const instructions = teacher + levelNote(level);
   const key = gpt ? env.OPENAI_API_KEY : provider === "gemini" && env.GEMINI_API_KEY;
   let socket, deadline, clock, drain, waiting, quietTimer;
   let ready = false, talking = false, closed = false;
@@ -101,7 +102,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     emit({ type: "thinking", active: true });
     try {
       const recent = frames.filter(f => Date.now() - f.at < 5000).map(f => f.data);
-      const ask = () => understand({ key, instructions: teacher, audio: btoa(audio), frames: recent,
+      const ask = () => understand({ key, instructions, audio: btoa(audio), frames: recent,
         mode, history, signal: current.signal });
       let result;
       try { result = await ask(); }
@@ -146,7 +147,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     emit({ type: "thinking", active: true });
     try {
       const recent = frames.filter(f => Date.now() - f.at < 5000).map(f => f.data);
-      const result = await understand({ key, instructions: teacher, frames: recent, mode, history,
+      const result = await understand({ key, instructions, frames: recent, mode, history,
         signal: current.signal, note: greeting ? GREETING : INVITATION });
       if (closed || request !== current) return false;
       deliver(result, current, pausedAt, false);
@@ -556,7 +557,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
         responseModalities: ["AUDIO"],
         speechConfig: { languageCode: "fr-FR", voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } },
       },
-      systemInstruction: { parts: [{ text: teacher + `
+      systemInstruction: { parts: [{ text: instructions + `
 Before speaking, silently call set_mode if your mode changes. Silently call show_cue once for a requested or useful gesture or expression, otherwise skip it. These actions happen on screen. Never narrate your plans or how you perform these actions.
 Speak only your reply to the learner in the language they request. For example, if asked in Korean to wave and say goodbye in French, call show_cue for a wave, then say only “Au revoir !” Camera frames alone never start a conversation.` + recap(seed) }] },
       tools,

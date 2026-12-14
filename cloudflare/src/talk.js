@@ -2,7 +2,7 @@ import { openVoice } from "./voice.js";
 import { loadMemory, saveMemory } from "./memory.js";
 
 export async function talk(client, env, provider, renderer, finish, continuous = false,
-  deliver = event => client.send(JSON.stringify(event))) {
+  deliver = event => client.send(JSON.stringify(event)), level = "") {
   let voice, timeout, rate, lastInput = 0, lastMessage = Date.now();
   let phase = "connecting", input = 0, output = 0, messages = 0;
   let packet = 0, first = 0, generation = 0, pcm = "", rendering = false;
@@ -234,7 +234,7 @@ export async function talk(client, env, provider, renderer, finish, continuous =
   }
 
   try {
-    voice = await openVoice(env, provider, emit, continuous, () => !client.detached, await loadMemory(env));
+    voice = await openVoice(env, provider, emit, continuous, () => !client.detached, await loadMemory(env), level);
     if (phase === "closed") voice?.close();
     else if (client.readyState !== 1) cleanup();
     else {

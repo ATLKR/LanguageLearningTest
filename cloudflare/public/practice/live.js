@@ -2,7 +2,17 @@ const $ = id => document.getElementById(id)
 const status = text => { $('status').textContent = text }
 const choice = () => document.querySelector('input[name=model]:checked')
 let active, parked, scene, preview, speed = 1, gpuReady = false
-const roomKey = 'camille.room', recapKey = 'camille.recap'
+const roomKey = 'camille.room', recapKey = 'camille.recap', levelKey = 'camille.level'
+const levels = ['a1', 'b1', 'b2']
+const level = () => document.querySelector('input[name=level]:checked')?.value || 'a1'
+
+// Remember the chosen level across visits; the Worker keeps only known ones.
+function restoreLevel() {
+  let saved
+  try { saved = localStorage.getItem(levelKey) } catch { return }
+  if (!levels.includes(saved)) return
+  for (const radio of document.querySelectorAll('input[name=level]')) radio.checked = radio.value === saved
+}
 
 // The fallback face has no phonemes, so two weighed bands stand in for what the
 // ear hears: the share of low energy that sits near an open /a/ (F1 around
@@ -157,6 +167,7 @@ $('sample').onchange = () => {
   update()
 }
 showRecap()
+restoreLevel()
 loadOptions()
 
 const connections = {
@@ -1358,6 +1369,8 @@ async function start(saved, file) {
     url.searchParams.set('provider', s.provider)
     url.searchParams.set('gpu', s.gpu ? '1' : '0')
     url.searchParams.set('continuous', '1')
+    url.searchParams.set('level', level())
+    try { localStorage.setItem(levelKey, level()) } catch { /* Storage is optional. */ }
     if (room) url.searchParams.set('room', room)
     if (saved) url.searchParams.set('resume', '1')
     status(saved ? '기존 수업에 다시 연결하고 있어요.' : s.gpu ? '얼굴이 준비되면 대화를 시작해요.' : '음성 모델 연결 중')

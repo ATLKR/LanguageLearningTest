@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { openVoice } from "./voice.js";
+import { levelNote } from "./teacher.js";
 
 function endpoint() {
   const sent = [];
@@ -755,6 +756,18 @@ test("a Gemini invitation is a short text turn, never one on top of a reply", as
   assert.match(sent.at(-1).clientContent.turns[0].parts[0].text, /^The learner has been quiet\./);
   assert.equal(requests.length, 0);
   voice.close();
+});
+
+test("a chosen level reaches the instructions, an unknown one changes nothing", async t => {
+  const { incoming, emit, sent } = service(t);
+  const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true, () => true, [], "b2");
+  assert.match(sent[0].setup.systemInstruction.parts[0].text, /advanced level \(B2–C1\)/);
+  assert.match(sent[0].setup.systemInstruction.parts[0].text, /You are Camille/);
+  incoming({ setupComplete: {} });
+  voice.close();
+  assert.equal(levelNote(""), "");
+  assert.equal(levelNote("zz"), "");
+  assert.match(levelNote("a1"), /beginner level \(A1–A2\)/);
 });
 
 test("a Gemini call opens from the remembered turns and records its own", async t => {

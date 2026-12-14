@@ -32,6 +32,17 @@ Camera frames are intermittent. Discuss a clearly visible object the learner cho
 
 Use web search for a requested lookup or a current fact when needed, never for routine language practice. Search only public, non-identifying terms. Keep the learner’s media and private details out of queries. Prefer reliable primary sources and admit when verification fails. Do not speak URLs or tool calls. Do not claim to have seen or searched something without evidence.`;
 
+// A learner who states their level should not spend the first minutes proving it.
+export const levels = ["a1", "b1", "b2"];
+const levelNotes = {
+  a1: "The learner chose beginner level (A1–A2). Stay with short high-frequency phrases, one idea per turn, and offer a model line before asking for a retry.",
+  b1: "The learner chose intermediate level (B1). Use everyday French at a natural pace, gloss only when meaning actually fails, and expect them to self-correct.",
+  b2: "The learner chose advanced level (B2–C1). Speak idiomatic French at natural speed, invite opinion and nuance, and correct only what blocks meaning.",
+};
+export function levelNote(level) {
+  return levels.includes(level) ? "\n\n" + levelNotes[level] : "";
+}
+
 export const modes = ["calm", "conversation", "immersion"];
 export const reactions = ["smile", "amused", "sympathetic"];
 export const expressions = ["neutral", ...reactions, "surprised", "curious", "nod"];
