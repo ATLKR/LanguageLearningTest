@@ -200,6 +200,7 @@ function note(s, role, text) {
   if (last && last.role === role && last.text === line) return
   s.log.push({ role, text: line })
   if (s.log.length > 80) s.log.splice(0, s.log.length - 80)
+  saveTalk(s)
 }
 
 function showTalk() {
@@ -209,6 +210,14 @@ function showTalk() {
     line && (line.role === 'user' || line.role === 'tutor') && typeof line.text === 'string')
   $('lastTalk').textContent = lines.slice(-60)
     .map(line => (line.role === 'user' ? '나: ' : 'Camille: ') + line.text).join('\n')
+}
+
+// The copy is written as the lesson goes, so closing the tab or losing the
+// connection keeps what the learner chose to keep. Off means off.
+function saveTalk(s) {
+  if (!$('keepTalk').checked || !s?.log?.length) return
+  try { localStorage.setItem(talkKey, JSON.stringify(s.log.slice(-60))) } catch { /* optional */ }
+  showTalk()
 }
 
 function restoreTalk() {
@@ -495,10 +504,7 @@ function stop(message, replaced = false) {
       phrases: (s.phrases || []).map(clean) })
     note(s, 'user', $('user').textContent)
     note(s, 'tutor', $('tutor').textContent)
-    if ($('keepTalk').checked && s.log?.length) {
-      try { localStorage.setItem(talkKey, JSON.stringify(s.log.slice(-60))) } catch { /* optional */ }
-      showTalk()
-    }
+    saveTalk(s)
   }
   const offline = s.ws?.readyState !== WebSocket.OPEN
   if (active) disconnect(s, 'stop')

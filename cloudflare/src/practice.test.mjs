@@ -1503,12 +1503,17 @@ assert.equal(ui.practice.hidden, false);
 ws.emit("ready",{gpu:false,rate:16000});
 ws.emit("caption",{role:"user",text:"Je prends un thé."});
 ws.emit("caption",{role:"tutor",text:"Très bien, un thé."});
+ws.emit("end",{});
+assert.equal(disk.get("camille.talk"), undefined);
+// The copy follows the lesson, so a tab closed before 종료 keeps what was said.
+ws.emit("caption",{role:"user",text:"Et un croissant."});
+assert.equal(JSON.parse(disk.get("camille.talk")).at(-1).text, "Je prends un thé.");
+ws.emit("caption",{role:"tutor",text:"Avec plaisir."});
 ui.finish.onclick();
 const keptTalk = JSON.parse(disk.get("camille.talk"));
-assert.deepEqual(keptTalk.map(line => line.role), ["user", "tutor"]);
-assert.equal(keptTalk[0].text, "Je prends un thé.");
-assert.equal(keptTalk[1].text, "Très bien, un thé.");
-assert.equal(ui.lastTalk.textContent, "나: Je prends un thé.\nCamille: Très bien, un thé.");
+assert.deepEqual(keptTalk.map(line => line.role), ["user", "tutor", "user", "tutor"]);
+assert.deepEqual(keptTalk.map(line => line.text), ["Je prends un thé.", "Très bien, un thé.", "Et un croissant.", "Avec plaisir."]);
+assert.equal(ui.lastTalk.textContent, "나: Je prends un thé.\nCamille: Très bien, un thé.\n나: Et un croissant.\nCamille: Avec plaisir.");
 // Switching it off forgets what was kept.
 ui.keepTalk.checked = false;
 ui.keepTalk.onchange();
