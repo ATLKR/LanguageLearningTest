@@ -8,6 +8,8 @@ const read = name => readFileSync(new URL("../public/practice/" + name, import.m
 const noop = () => {};
 const ui = Object.fromEntries([...read("index.html").matchAll(/ id="(\w+)"/g)].map(([, id]) => [
   id, { textContent:"", classList:{toggle:noop, remove:noop}, removeAttribute:noop,
+    focus(position) { this.focused = position === undefined ? true : position.preventScroll === true },
+    contains: () => false,
     setAttribute:(name, value) => { ui[id].attributes ||= {}; ui[id].attributes[name] = value } },
 ]));
 // A data attribute that can come and go, as in the DOM.
@@ -97,6 +99,9 @@ ui.startMuted.checked = ui.gpu.checked = ui.balance.checked = true;
 ui.setup.onchange();
 await ui.begin.onclick();
 assert.equal(browser.window.scrollY, 0);
+// The start button just left the page: focus moves into the lesson panel
+// instead of falling back to <body>.
+assert.equal(ui.practice.focused, true);
 assert.equal(ws.url.searchParams.get("continuous"), "1");
 assert.equal(ws.url.searchParams.get("level"), "a1");
 ws.emit("ready", {rate:24000, gpu:true});
@@ -212,6 +217,8 @@ assert.equal(ws.sent.at(-1), "end");
 assert.equal(track.enabled, false);
 ui.finish.onclick();
 assert.equal(ws.sent.at(-1), "stop");
+// Hiding the lesson dropped focus to <body>; it comes back to the start button.
+assert.equal(ui.begin.focused, true);
 ui.balance.checked = true;
 ui.startMuted.checked = false;
 ui.setup.onchange();

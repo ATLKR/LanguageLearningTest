@@ -565,8 +565,14 @@ function stop(message, replaced = false) {
   $('lessonMode').hidden = true
   $('sources').hidden = true
   $('sources').textContent = ''
+  // Hiding a focused subtree drops focus to <body>. Note where it was first,
+  // then return it to the button the lesson started from, unless the learner
+  // has since moved somewhere else on the page.
+  const at = document.activeElement
+  const inside = !at || at === document.body || $('practice').contains(at)
   $('practice').hidden = true
   $('setup').hidden = $('privacy').hidden = false
+  if (inside && !document.hidden) $('begin').focus({ preventScroll: true })
   tab('')
   $('balance').checked = false
   update()
@@ -1701,6 +1707,9 @@ async function start(saved, file) {
   $('setup').hidden = $('privacy').hidden = true
   $('practice').hidden = false
   pinned = true
+  // The button that started the call is gone from the page. Hand the keyboard
+  // to the lesson panel so it does not fall back to <body>.
+  if (!saved) $('practice').focus({ preventScroll: true })
   if (!saved) window.scrollTo(0, 0)
   $('avatarStatus').hidden = !s.gpu
   $('avatarStatus').textContent = ''
