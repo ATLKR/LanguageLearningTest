@@ -198,7 +198,9 @@ summary, .logout { padding-block: 9px }
 }
 #sources a::before { content: '↗ '; color: var(--rust) }
 #captions {
-  height: clamp(90px, 16svh, 182px);
+  /* Room for the learner's line and a two-line reply: 16svh clipped 16 px of
+     that on a 390x844 phone, which carries 50 px of spare height. */
+  height: clamp(90px, 18svh, 200px);
   margin: 5px 0 16px;
   overflow-y: auto;
   overscroll-behavior: contain;
