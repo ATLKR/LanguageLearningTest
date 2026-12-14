@@ -187,12 +187,20 @@ if (window.WebGLRenderingContext) {
 // closing mark from landing alone at the end of a wrapped line.
 const quote = text => '«\u00A0' + text + '\u00A0»'
 
-function recapText({ ms = 0, turns = 0, line = '', said = '', level: at } = {}, justNow = false) {
+function recapText({ ms = 0, turns = 0, line = '', said = '', share = 0, level: at } = {}, justNow = false) {
   const minutes = Math.floor(ms / 60000), seconds = Math.round(ms / 1000) % 60
   return (justNow ? '방금 마친 수업' : '지난 수업') + ' · ' + (levelNames[at] ? levelNames[at] + ' · ' : '') +
     (minutes ? minutes + '분' + (seconds ? ' ' + seconds + '초' : '') : seconds + '초') +
-    (turns ? ' · ' + turns + '번 주고받음' : '') + (line ? '\nCamille: ' + quote(line) : '') +
+    (turns ? ' · ' + turns + '번 주고받음' : '') + (share ? ' · 내가 ' + share + '% 말했어요' : '') +
+    (line ? '\nCamille: ' + quote(line) : '') +
     (said ? '\n나: ' + quote(said) : '')
+}
+
+// How much of the talking was the learner's. Below twenty seconds of speech
+// the ratio says more about a stumble than about practice, so it stays out.
+function talkShare(me = 0, her = 0) {
+  const total = me + her
+  return total >= 20000 ? Math.round(me / total * 100) : 0
 }
 
 // Camille names the phrase she is teaching in guillemets. Those are the lines
@@ -547,6 +555,7 @@ function stop(message, replaced = false) {
   if (!s.check && s.started) {
     const clean = text => (text || '').replace(/\s+/g, ' ').trim().slice(0, 140)
     saveRecap({ at: Date.now(), ms: performance.now() - s.started, turns: s.turns || 0,
+      share: talkShare(s.talkMe, s.talkHer),
       level: s.stage, line: clean($('tutor').textContent), said: clean(s.said),
       phrases: (s.phrases || []).map(clean) })
     note(s, 'user', $('user').textContent)
@@ -882,6 +891,8 @@ function micPacket(s, data) {
     }
   }
   const speech = s.input > Math.max(.022, s.noise * 3, s.output * .3)
+  // A packet is 40 ms of 16 kHz audio: the only honest clock for talking time.
+  if (speech) s.talkMe += 40
   if (speech) s.voiceAt = performance.now()
   if (speech) s.nudges = 0
   if (!speech && !s.sources.size) s.noise += .04 * (s.input - s.noise)
@@ -1335,6 +1346,7 @@ function play(s, buf, id, arrival) {
   src.start(start)
   q?.clip?.include(src)
   s.sources.add(src)
+  s.talkHer += buf.duration / rate * 1000
   s.next = start + buf.duration / rate
 }
 
@@ -1733,6 +1745,7 @@ async function start(saved, file) {
     gpu, check:file ? {gpu, makeClip, gestures:new Set(), expressions:new Map(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
     muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
     timedFrames:0, lateFrames:0, level:0, stage:level(), said:saved?.said ?? '',
+    talkMe:0, talkHer:0,
     next:0, input:0, output:0, noise:.003, overlap:[], quietUntil:0, silent:!!file || (saved?.silent ?? $('startMuted').checked)
   }
   $('setup').hidden = $('privacy').hidden = true

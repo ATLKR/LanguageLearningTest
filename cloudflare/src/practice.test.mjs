@@ -1500,6 +1500,8 @@ ws.emit("caption",{role:"tutor",text:"On dit plutôt « une boulangerie » et «
 ui.finish.onclick();
 const keptPhrases = JSON.parse(disk.get("camille.recap")).at(-1);
 assert.deepEqual(keptPhrases.phrases, ["une boulangerie", "s il vous plaît"]);
+// The saved call carries the learner's share of the talking, ready for the recap.
+assert.equal(typeof keptPhrases.share, "number");
 assert.equal(ui.recapLabel.hidden, false);
 assert.equal(ui.recapLabel.textContent, "다시 쓸 표현");
 assert.equal(ui.recapPhrases.textContent, "· " + q("une boulangerie") + "\n· " + q("s il vous plaît"));
@@ -1553,6 +1555,15 @@ assert.equal(vm.runInContext("recapText({ ms: 300000, turns: 4, level: 'b1' })",
   "지난 수업 · B1 · 5분 · 4번 주고받음");
 assert.equal(vm.runInContext("recapText({ ms: 305000 })", browser), "지난 수업 · 5분 5초");
 assert.equal(vm.runInContext("recapText({ ms: 45000 })", browser), "지난 수업 · 45초");
+// How much of the talking was the learner's: the one number that says whether a
+// call was practice or listening. Under twenty seconds of speech it says nothing.
+assert.equal(vm.runInContext("recapText({ ms: 300000, turns: 4, share: 38 })", browser),
+  "지난 수업 · 5분 · 4번 주고받음 · 내가 38% 말했어요");
+assert.equal(vm.runInContext("recapText({ ms: 300000, share: 0 })", browser), "지난 수업 · 5분");
+assert.equal(vm.runInContext("talkShare(10000, 10000)", browser), 50);
+assert.equal(vm.runInContext("talkShare(12000, 8000)", browser), 60);
+assert.equal(vm.runInContext("talkShare(5000, 4000)", browser), 0);
+assert.equal(vm.runInContext("talkShare(0, 0)", browser), 0);
 
 // Past calls are listed once there is more than one to list.
 const back = days => {
