@@ -466,6 +466,27 @@ track.stop = () => micStops++;
 browser.navigator.mediaDevices.getUserMedia = async options => options.video ? videoOnly(options) :
   {getTracks:() => [track], getAudioTracks:() => [track]};
 await ui.talk.onclick();
+// Slow mode must not lower the voice: the samples are stretched and then played
+// at 1.0, rather than dropping playbackRate below 1 with the pitch.
+const tone = btoa(Array.from({ length: 4800 }, (_, i) => {
+  const v = Math.round(9000 * Math.sin(2 * Math.PI * 220 * i / 24000));
+  return String.fromCharCode(v & 255, (v >> 8) & 255);
+}).join(""));
+const dry = played.length;
+ui.speed.onclick();
+for (let i = 0; i < 3; i++) ws.emit("audio", {data:tone, id:20 + i});
+const slow = played.slice(dry);
+assert.ok(slow.length, "slow mode schedules audio");
+assert.equal(slow.every(src => src.playbackRate.value === 1), true);
+assert.equal(slow.every(src => src.buffer.stretch === true), true);
+const stretched = slow.reduce((n, src) => n + src.buffer.length, 0);
+assert.ok(stretched > 14400 * 1.2 && stretched < 14400 * 1.34, "stretched " + stretched);
+assert.ok(slow.some(src => src.buffer.getChannelData(0).some(v => v !== 0)), "tone survived");
+// A reply boundary starts a fresh waveform; the next packet is not slowed again.
+ws.emit("end", {});
+assert.equal(ws.url.searchParams.get("room"), room);
+ui.speed.onclick();
+assert.equal(ui.speed.textContent, "1.0×");
 await ui.camera.onclick();
 ws.emit("audio", {...audio,id:9});
 visible(false);

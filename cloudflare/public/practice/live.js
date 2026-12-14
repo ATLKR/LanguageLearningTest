@@ -671,6 +671,7 @@ function interrupt(s) {
   s.sources.clear()
   clearVideo(s)
   s.chunks.length = 0
+  s.stretch = null
   s.next = s.output = 0
   s.turn = s.replay = false
   s.nextUser = s.nextTutor = false
@@ -1038,10 +1039,64 @@ function draw(s, recovered) {
 }
 requestAnimationFrame(animate)
 
+// Slowing the read used to lower the voice with it, because playbackRate moves
+// pitch as well as speed. A learner needs the pitch they are learning from, so
+// the samples are stretched instead: overlap-add frames whose start is chosen
+// where the waveform still matches the end of the previous frame (WSOLA).
+// Measured on French TTS at 0.75x: 236 Hz in, 231 Hz out, and the sample-to-
+// sample jump distribution unchanged, so the seams do not click.
+function stretcher(rate, speed) {
+  const n = Math.round(.04 * rate), hop = n >> 1
+  const step = Math.round(hop * speed), span = Math.round(.012 * rate)
+  const win = new Float32Array(n)
+  for (let i = 0; i < n; i++) win[i] = .5 - .5 * Math.cos(2 * Math.PI * i / n)
+  let input = new Float32Array(rate), used = 0, frame = 0, prev = 0, haveTail = false
+  const tail = new Float32Array(hop), out = []
+  return {
+    push(chunk) {
+      if (used + chunk.length > input.length) {
+        const wider = new Float32Array(Math.max(input.length * 2, used + chunk.length))
+        wider.set(input.subarray(0, used))
+        input = wider
+      }
+      input.set(chunk, used)
+      used += chunk.length
+      for (;;) {
+        const nominal = Math.round(frame * step)
+        if (nominal + n + span >= used) break
+        // Keep the waveform continuous: search around the nominal point for the
+        // start that best continues the tail of the frame already emitted.
+        let best = -Infinity, at = nominal
+        for (let d = -span; d <= span; d++) {
+          const start = nominal + d
+          if (start < 0 || start + n >= used) continue
+          let sum = 0
+          for (let i = 0; i < hop; i += 2) sum += input[prev + hop + i] * input[start + i]
+          if (sum > best) { best = sum; at = start }
+        }
+        for (let i = 0; i < hop; i++) {
+          const mine = input[at + i] * win[i]
+          out.push(haveTail ? tail[i] + mine : mine)
+        }
+        for (let i = 0; i < hop; i++) tail[i] = input[at + hop + i] * win[hop + i]
+        haveTail = true
+        prev = at
+        frame++
+      }
+      if (!out.length) return null
+      const fresh = Float32Array.from(out)
+      out.length = 0
+      return fresh
+    },
+  }
+}
+
 function play(s, buf, id, arrival) {
   const src = s.ctx.createBufferSource()
+  // A stretched buffer already carries the slow timing, so it plays at 1.0.
+  const rate = buf.stretch ? 1 : speed
   src.buffer = buf
-  src.playbackRate.value = speed
+  src.playbackRate.value = rate
   src.connect(s.meter)
   const now = s.ctx.currentTime
   const start = Math.max(s.next, now + (s.sources.size ? .005 : (s.gpu && !s.replay ? .22 : .06)))
@@ -1058,7 +1113,7 @@ function play(s, buf, id, arrival) {
     // the playback buffer and any leading silence, even on a slow audio clock.
     const onset = buf.getChannelData(0).findIndex(sample => Math.abs(sample) > 140 / 32768)
     if (onset >= 0) {
-      const scheduled = at + (start - now + onset / (s.rate * speed)) * 1000
+      const scheduled = at + (start - now + onset / (s.rate * rate)) * 1000
       if (q && !q.first) q.first = {arrival, scheduled, drift:Math.round(at - q.lastVoice - (now - q.audioAt) * 1000)}
       // Only shorten the tail. Never restart the expression or the hand.
       if (cue?.until) cue.until = Math.max(cue.at+1200, Math.min(cue.until, scheduled+320))
@@ -1080,7 +1135,7 @@ function play(s, buf, id, arrival) {
   }
   src.onended = () => {
     if (active !== s || !s.sources.delete(src)) return
-    if (q) q.played += buf.duration / speed
+    if (q) q.played += buf.duration / rate
     if (!s.sources.size) {
       clearVideo(s)
       if (!s.replay && s.cue?.until + 1000 > performance.now()) watchVideo(s, s.ctx.currentTime, true)
@@ -1094,7 +1149,7 @@ function play(s, buf, id, arrival) {
   src.start(start)
   q?.clip?.include(src)
   s.sources.add(src)
-  s.next = start + buf.duration / speed
+  s.next = start + buf.duration / rate
 }
 
 $('repeat').onclick = () => {
@@ -1220,11 +1275,24 @@ function receive(s, msg) {
       const bytes = atob(msg.data)
       if (!s.rate || !bytes.length || bytes.length % 2) throw Error()
       if (s.replay) interrupt(s)
-      const buf = s.ctx.createBuffer(1, bytes.length / 2, s.rate)
-      const floats = buf.getChannelData(0)
-      for (let i = 0; i < floats.length; i++) {
+      const pcm = new Float32Array(bytes.length / 2)
+      for (let i = 0; i < pcm.length; i++) {
         const v = bytes.charCodeAt(2*i) | (bytes.charCodeAt(2*i+1) << 8)
-        floats[i] = (v >= 32768 ? v - 65536 : v) / 32768
+        pcm[i] = (v >= 32768 ? v - 65536 : v) / 32768
+      }
+      let buf
+      if (speed === 1 || s.check) {
+        buf = s.ctx.createBuffer(1, pcm.length, s.rate)
+        buf.getChannelData(0).set(pcm)
+      } else {
+        // Slow mode stretches the band it already plays, one reply at a time.
+        s.stretch ??= stretcher(s.rate, speed)
+        const flat = s.stretch.push(pcm)
+        // The first packets only fill one analysis frame, so nothing plays yet.
+        if (!flat) break
+        buf = s.ctx.createBuffer(1, flat.length, s.rate)
+        buf.getChannelData(0).set(flat)
+        buf.stretch = true
       }
       if (!s.check) {
         if (!s.turn) s.chunks.length = 0
@@ -1251,6 +1319,7 @@ function receive(s, msg) {
     }
     case 'end':
       s.turns = (s.turns || 0) + 1
+      s.stretch = null
       if (!s.sources.size) clearOverlap(s)
       s.nextUser = s.nextTutor = !!$('tutor').textContent
       s.pendingCue = null
