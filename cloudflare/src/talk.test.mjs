@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { talk } from "./talk.js";
 
-async function connect(t, renderer, provider = "gemini", continuous = false, analyze) {
+async function connect(t, renderer, provider = "gemini", continuous = false, analyze, extra) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
   function socket() {
     return Object.assign(new EventTarget(), {
@@ -27,7 +27,7 @@ async function connect(t, renderer, provider = "gemini", continuous = false, ana
     }] });
   });
   const finish = t.mock.fn(() => client.close());
-  const cleanup = await talk(client, { GEMINI_API_KEY: "example", OPENAI_API_KEY: "example" },
+  const cleanup = await talk(client, { GEMINI_API_KEY: "example", OPENAI_API_KEY: "example", ...extra },
     provider, renderer, finish, continuous);
   t.after(cleanup);
   upstream.push(provider === "openai" ? { type: "session.started" } : { setupComplete: {} });
@@ -523,3 +523,31 @@ test("an opening greeting reaches Astra with its own wording and no clip", async
   assert.ok(!turns[0].input.at(-1).content.some(part => part.type === "input_audio"))
   assert.equal(finish.mock.callCount(), 0)
 })
+
+test("the previous lesson's last lines reach Astra, and a finished turn is stored", async t => {
+  const stored = [];
+  const memory = [{ role: "user", content: "Hier j'ai mangé une baguette" }, { role: "assistant", content: "Ah, une baguette !" }];
+  const { client, turns, upstream } = await connect(t, undefined, "openai", true, undefined, {
+    KV: { get: async () => JSON.stringify(memory), put: async (key, value) => stored.push([key, value]) },
+  });
+  client.push({ type: "end" });
+  client.push({ type: "start" });
+  client.push({ type: "nudge", greeting: true });
+  await tick();
+  assert.equal(turns.length, 1);
+  // Recent learner turns carry a cache breakpoint, so the text may sit inside a part.
+  const text = m => Array.isArray(m.content) ? m.content[0]?.text : m.content;
+  assert.ok(turns[0].input.some(m => m.role === "user" && text(m) === "Hier j'ai mangé une baguette"));
+  assert.ok(turns[0].input.some(m => m.role === "assistant" && text(m) === "Ah, une baguette !"));
+  // A finished reply persists the updated transcript for the next call.
+  upstream.push({ type: "session.output_audio.delta", delta: btoa("ÿ".repeat(800)) });
+  upstream.push({ type: "session.output_transcript.delta", delta: "Bonjour !" });
+  upstream.push({ type: "session.output_audio.delta", delta: btoa(" ".repeat(64000)) });
+  t.mock.timers.tick(1500);
+  await tick();
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0][0], "memory:v1");
+  const saved = JSON.parse(stored[0][1]);
+  assert.equal(saved.at(-1).content, "Bonjour !");
+  assert.ok(saved.length <= 12);
+});

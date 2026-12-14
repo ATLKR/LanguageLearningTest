@@ -15,7 +15,7 @@ function trim(audio, silence) {
 }
 
 // The browser sends paced 16 kHz PCM. Only Astra sees learner media on the OpenAI path.
-export async function openVoice(env, provider, emit, continuous = false, attached = () => true) {
+export async function openVoice(env, provider, emit, continuous = false, attached = () => true, seed = []) {
   const gpt = provider === "openai";
   const key = gpt ? env.OPENAI_API_KEY : provider === "gemini" && env.GEMINI_API_KEY;
   let socket, deadline, clock, drain, waiting, quietTimer;
@@ -25,7 +25,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   let gemini, prefix = "";
   let handle, goAway = false, queued, lastRenewal = -Infinity;
   let camera = false, lastFrame = -Infinity, mode = "conversation";
-  const frames = [], history = [], samples = [];
+  const frames = [], history = [...(Array.isArray(seed) ? seed : [])], samples = [];
   let recording = false, recorded = 0, clipped = false, request, reading;
   // Speech resuming after a pause can cancel an analysis mid-flight. Keep that audio for the next one.
   let carry = "", analyzed = "";
@@ -586,6 +586,7 @@ Speak only your reply to the learner in the language they request. For example, 
       frames.push({ at, data });
       if (frames.length > 4) frames.shift();
     },
+    history: () => history,
     speech, pause, nudge, interrupt,
     start() {
       if (!ready || closed || talking) return;

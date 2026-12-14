@@ -1,4 +1,5 @@
 import { openVoice } from "./voice.js";
+import { loadMemory, saveMemory } from "./memory.js";
 
 export async function talk(client, env, provider, renderer, finish, continuous = false,
   deliver = event => client.send(JSON.stringify(event))) {
@@ -151,6 +152,8 @@ export async function talk(client, env, provider, renderer, finish, continuous =
       audio(event.data);
     } else if (event.type === "end") {
       output = 0;
+      // Remember the finished exchange so the next call can continue the thread.
+      if (typeof voice?.history === "function") void saveMemory(env, voice.history());
       clearTimeout(timeout);
       if (!continuous) phase = "idle";
       send(event);
@@ -221,7 +224,7 @@ export async function talk(client, env, provider, renderer, finish, continuous =
   }
 
   try {
-    voice = await openVoice(env, provider, emit, continuous, () => !client.detached);
+    voice = await openVoice(env, provider, emit, continuous, () => !client.detached, await loadMemory(env));
     if (phase === "closed") voice?.close();
     else if (client.readyState !== 1) cleanup();
     else {
