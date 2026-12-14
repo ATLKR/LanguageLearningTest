@@ -305,7 +305,7 @@ summary, .logout { padding-block: 9px }
 }
 /* An iPhone SE leaves the mute and end buttons 26px below the fold. Give the
    portrait six of its 40svh back on very short screens so the exit row fits. */
-@media (max-width: 799px) and (max-height: 620px) {
+@media (max-width: 799px) and (max-height: 620px) and (orientation: portrait) {
   main:has(#practice:not([hidden])) #screen { width: min(100%, 34svh) }
 }
 @media (max-width: 799px) and (max-height: 860px) and (orientation: portrait) {
