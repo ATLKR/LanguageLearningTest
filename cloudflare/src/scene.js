@@ -282,7 +282,9 @@ export async function createCamille(canvas) {
         // only opens the jaw while the spectrum still has a bright vowel in it.
         // A sibilant is bright without voice, and must not open it either.
         const floor = .18*smoothstep(spread,.2,.5)*voiced
-        const openTo = speaking ? Math.min(1,(floor+.82*vowel)*2*volume) : gasp
+        // Loudness rides along, it does not dominate: at 2*volume a third of a
+        // loud phrase pinned the jaw at 1, where /e/ and /a/ drew the same mouth.
+        const openTo = speaking ? Math.min(1,(floor+.82*vowel)*(.6+.6*volume)) : gasp
         // Lips meet faster than they part, so a bilabial stop closes the mouth.
         jaw = damp(jaw,openTo,openTo < jaw ? 44 : 26,dt)
       }

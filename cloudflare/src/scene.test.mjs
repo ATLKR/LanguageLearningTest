@@ -109,6 +109,16 @@ assert.ok(surprise[1]>before[1] && surprise[5]>before[5] && surprise[6]>before[6
 assert.ok(face.getY(13)<arch.getY(42) && face.getX(415)-face.getX(191)<3*surprise[6])
 // The arch and tongue catch more light than the recess between them.
 assert.ok(shade.getX(42)>shade.getX(76) && shade.getX(110)>shade.getX(76))
+// Loudness rides along with the jaw instead of pinning it: the old 2*volume
+// gain drew /e/ and /a/ with the same mouth at a speaking level.
+async function lipHeight(vowel, volume) {
+  await pose({ speaking:true, listening:false, volume, vowel, spread:.5 })
+  return face.getY(13)-face.getY(14)
+}
+const tight = await lipHeight(.2,.9), average = await lipHeight(.5,.9)
+const wide = await lipHeight(.9,.9), soft = await lipHeight(.9,.3)
+assert.ok(wide > average*1.3 && average > tight*1.3, `aperture ${tight}/${average}/${wide}`)
+assert.ok(soft < wide*.85, `a quiet phrase stays smaller (${soft} vs ${wide})`)
 assert.deepEqual(await pose(cue('surprised'), true), await pose({}, true))
 assert.ok((await pose(cue('smile')))[4] > rest[4])
 // A neutral CUDA packet still permits expression at the corners of the lips.
