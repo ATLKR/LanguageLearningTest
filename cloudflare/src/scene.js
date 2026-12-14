@@ -90,7 +90,10 @@ export async function createCamille(canvas) {
   // mouth interior; on emulated Slow 4G both textures together arrive at 10.4 s
   // while the portrait alone lands in about half that. A dark pixel stands in
   // until the real map arrives, like the articulation atlas below.
-  const portrait = await loader.loadAsync('./studio.webp')
+  // First frame: a compressed exposure of the same portrait (46 KB against
+  // 149 KB) with identical pixel dimensions, so the shader's UV constant holds
+  // and the full picture can replace it without moving a vertex.
+  const portrait = await loader.loadAsync('./studio-lite.webp')
   portrait.flipY = false
   portrait.colorSpace = THREE.SRGBColorSpace
   const expression = new THREE.DataTexture(new Uint8Array([16, 11, 11, 255]), 1, 1)
@@ -111,13 +114,26 @@ export async function createCamille(canvas) {
     map.colorSpace = THREE.SRGBColorSpace
     uniforms.atlas.value = map
   }, () => {}) // Keep the original exposure on fetch/decode failure.
-  loader.loadAsync('./expression.webp').then(map => {
+  // The rest of the detail arrives after the face, in the order a learner would
+  // notice it: sharpen the portrait, then the mouth interior behind the lips.
+  const later = async (path, apply) => {
+    const map = await loader.loadAsync('./' + path).catch(() => null)
+    if (!map) return
     if (disposed) return map.dispose()
     map.flipY = false
     map.colorSpace = THREE.SRGBColorSpace
-    uniforms.expression.value.dispose?.()
-    uniforms.expression.value = map
-  }, () => {}) // The placeholder is a usable dark mouth interior.
+    apply(map)
+  }
+  void (async () => {
+    await later('studio.webp', map => {
+      uniforms.portrait.value = map
+      if (uniforms.atlas.value === portrait) uniforms.atlas.value = map
+    })
+    await later('expression.webp', map => {
+      uniforms.expression.value.dispose?.()
+      uniforms.expression.value = map
+    })
+  })()
   const skin = new THREE.ShaderMaterial({uniforms, vertexShader, fragmentShader, side:THREE.DoubleSide})
   const shape = new THREE.BufferGeometry()
   const { vertices } = face, indices = face.indices.slice()
@@ -491,7 +507,7 @@ export async function createCamille(canvas) {
       if (uniforms.atlas.value!==portrait) uniforms.atlas.value.dispose()
       resize.disconnect()
       hand.dispose()
-      for (const item of [portrait,expression,skin,shape,cavity,mouth.material,renderer]) item.dispose()
+      for (const item of [uniforms.portrait.value,uniforms.expression.value,skin,shape,cavity,mouth.material,renderer]) item.dispose()
     }
   }
 }

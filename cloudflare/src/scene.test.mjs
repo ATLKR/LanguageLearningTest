@@ -9,7 +9,8 @@ const mock = `
     async loadAsync(path) {
       if (path.endsWith('articulation.webp') && globalThis.missingAtlas) throw Error('404')
       if (path.endsWith('expression.webp') && globalThis.expressionGate) return globalThis.expressionGate()
-      return {image:{width:640,height:192}}
+      if (path.endsWith('studio.webp') && globalThis.portraitGate) return globalThis.portraitGate()
+      return {image:{width:640,height:192, src:path}}
     }
   }
   export class WebGLRenderer {
@@ -51,17 +52,33 @@ async function pose(input, reduced = false, until = 800) {
     face.getY(159)-face.getY(145), face.getY(13)-face.getY(14), face.getX(520), face.getX(543)]
 }
 const rest = await pose({})
-// The face must appear before the mouth-interior exposure does: on a slow
-// connection that second texture is as large as the portrait, and waiting for
-// both doubles the time before anything is drawn.
+// The face must appear from the compressed portrait, before the full exposure
+// or the mouth interior arrive: on a slow connection those are three times its
+// size and would hold the first frame off screen.
+const settle = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(done => setImmediate(done)) }
+let openPortrait
+globalThis.portraitGate = () => new Promise(done => { openPortrait = done })
+const plain = await createCamille({clientHeight:480})
+plain.update({volume:0, vowel:.4, listening:true})
+assert.match(material.portrait.value.image.src, /studio-lite\.webp$/)
+await settle()
+assert.equal(typeof openPortrait, "function")
+const sharp = {image:{width:1122, height:1402, src:'./studio.webp'}, dispose(){}}
+openPortrait(sharp)
+await settle()
+assert.equal(material.portrait.value, sharp)
+globalThis.portraitGate = null
+// The mouth interior loads only after the portrait is sharp.
 let openExpression
 globalThis.expressionGate = () => new Promise(done => { openExpression = done })
 const early = await createCamille({clientHeight:480})
 early.update({volume:0, vowel:.4, listening:true})
 assert.equal(material.expression.value.image.width, 1)
+await settle()
+assert.equal(typeof openExpression, "function")
 const detail = {image:{width:1122, height:1402}, dispose(){}}
 openExpression(detail)
-await new Promise(done => setImmediate(done))
+await settle()
 assert.equal(material.expression.value, detail)
 globalThis.expressionGate = null
 const blink = await pose({}, false, 2480)

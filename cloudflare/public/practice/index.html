@@ -15,12 +15,11 @@
   <meta name="twitter:card" content="summary">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
-  <!-- The portrait is the first frame; the module asks for it with
+  <!-- The first frame is the compressed portrait; the module asks for it with
        crossorigin=anonymous, so the preload has to match or it is downloaded
-       twice. The mouth-interior exposure is fetched only after the portrait
-       arrives: on a slow connection it is the same size and would hold the
-       face off screen. -->
-  <link rel="preload" as="image" href="./studio.webp" crossorigin="anonymous">
+       twice. The full portrait and the mouth interior follow once the face is
+       on screen: on a slow connection they are three times its size. -->
+  <link rel="preload" as="image" href="./studio-lite.webp" crossorigin="anonymous">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./live.js"></script>
 </head>
