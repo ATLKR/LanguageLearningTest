@@ -20,6 +20,7 @@ function restoreLevel() {
 // from a rounded /u/. Brightness alone opened /u/ as wide as /a/.
 function mouth(bins, step) {
   let low = 0, open = 0, total = 0, weighted = 0
+  let voiced = 0, voicedCount = 0, hiss = 0, hissCount = 0
   for (let i = 1; i * step <= 4000; i++) {
     const hz = i * step, power = bins[i] ** 4
     weighted += hz * power
@@ -28,9 +29,23 @@ function mouth(bins, step) {
       low += power
       if (hz >= 600) open += power
     }
+    if (hz >= 200 && hz <= 900) { voiced += bins[i]; voicedCount++ }
+    if (hz >= 2000) { hiss += bins[i]; hissCount++ }
   }
+  const ramp = (v, from, to) => {
+    const t = Math.min(1, Math.max(0, (v - from) / (to - from)))
+    return t * t * (3 - 2 * t)
+  }
+  // A sibilant is loud above 2 kHz with little voice below 900 Hz, which spans
+  // the first formant of every French vowel. Measured on "sou": 62/73 against
+  // 147..184/119..139 for vowels. The difference of
+  // the two bands is level-invariant, so a quiet room keeps the same verdict.
+  // Without this the jaw opened to half on every "s".
+  const voice = voicedCount ? voiced / voicedCount : 0
+  const noise = hissCount ? hiss / hissCount : 0
+  const sibilant = ramp(noise, 40, 70) * (1 - ramp(voice - noise, -10, 15))
   return {
-    open: low ? Math.min(1, Math.max(0, (open / low - .05) / .5)) : 0,
+    open: low ? Math.min(1, Math.max(0, (open / low - .05) / .5)) * (1 - sibilant) : 0,
     bright: total ? Math.min(1, weighted / total / 2200) : .4,
   }
 }

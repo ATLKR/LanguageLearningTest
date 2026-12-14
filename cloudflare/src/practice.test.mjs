@@ -1344,6 +1344,23 @@ assert.ok(spread.open < .2);
 assert.ok(rounded.open < .2);
 assert.ok(spread.bright > open.bright && open.bright > rounded.bright);
 
+// A sibilant carries no voice below 900 Hz, so it must not open the jaw: the
+// 2400 Hz band is dense and the low band is weak, as in French "sou".
+const shape2 = vm.runInContext("mouth", browser);
+const dense = bands => {
+  const bins = new Uint8Array(1024);
+  for (const [lo, hi, level] of bands) for (let hz = lo; hz <= hi; hz += step) bins[Math.round(hz / step)] = level;
+  return shape2(bins, step);
+};
+const vowelSpectrum = dense([[200, 560, 200], [700, 1000, 200]]);
+const sibilant = dense([[200, 560, 60], [700, 1000, 60], [2100, 3900, 210]]);
+// The gate compares two bands, so a louder recording reaches the same verdict.
+const loudSibilant = dense([[200, 560, 90], [700, 1000, 90], [2100, 3900, 250]]);
+assert.ok(vowelSpectrum.open > .5, "vowel keeps its opening");
+assert.ok(sibilant.open < .05, "hiss closes the jaw");
+assert.ok(loudSibilant.open < .05, "a louder hiss still closes the jaw");
+assert.ok(sibilant.bright > vowelSpectrum.bright);
+
 // A finished lesson leaves one short line for the next visit.
 const recapText = vm.runInContext("recapText", browser);
 assert.equal(recapText({ ms: 252000, turns: 12, line: "Ah, la Bretagne !", level: "b1" }),
