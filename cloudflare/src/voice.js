@@ -6,6 +6,8 @@ import { tools, handleTools } from "./gemini.js";
 const GEMINI = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const SILENCE = btoa("\0".repeat(2560)); // 80 ms, mono PCM16 at 16 kHz
 const QUIET_BYTES = 1200 * 32; // 1.2 seconds at 16 kHz PCM16
+const GREETING = "The lesson just opened. Greet the learner in one short French sentence and invite them to answer.";
+const INVITATION = "The learner has been quiet. Invite them to keep going in one short sentence.";
 
 // The phone counts the quiet packets that ended the recording. Astra processes and
 // bills the whole clip, so drop all but the last two of them.
@@ -116,7 +118,15 @@ export async function openVoice(env, provider, emit, continuous = false, attache
 
   // A quiet learner gets an invitation, not dead air. Only a real silence asks.
   async function nudge(greeting = false) {
-    if (!gpt || !ready || closed || reading || request || recording || queued) return false;
+    // Gemini answers turns only, so an invitation is a short text turn. Its own
+    // reply then arrives as speech; a turn already in flight is left alone.
+    if (!gpt) {
+      if (!ready || closed || queued || interrupted || gemini) return false;
+      send({ clientContent: { turns: [{ role: "user", parts: [{ text: greeting ? GREETING : INVITATION }] }],
+        turnComplete: true } });
+      return true;
+    }
+    if (!ready || closed || reading || request || recording || queued) return false;
     if (samples.length) return false;
     const pausedAt = Date.now();
     const current = request = new AbortController();
@@ -125,9 +135,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     try {
       const recent = frames.filter(f => Date.now() - f.at < 5000).map(f => f.data);
       const result = await understand({ key, instructions: teacher, frames: recent, mode, history,
-        signal: current.signal, note: greeting
-          ? "The lesson just opened. Greet the learner in one short French sentence and invite them to answer."
-          : "The learner has been quiet. Invite them to keep going in one short sentence." });
+        signal: current.signal, note: greeting ? GREETING : INVITATION });
       if (closed || request !== current) return false;
       deliver(result, current, pausedAt, false);
       return true;

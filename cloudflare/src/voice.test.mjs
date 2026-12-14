@@ -737,11 +737,22 @@ test("a nudge never runs during a turn, inside a readout or without GPT-Live", a
   voice.close();
 });
 
-test("Gemini never receives a nudge it cannot answer", async t => {
-  const { incoming, emit, requests } = service(t);
+test("a Gemini invitation is a short text turn, never one on top of a reply", async t => {
+  const { incoming, emit, sent, requests } = service(t);
   const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true);
+  assert.equal(await voice.nudge(true), false); // Nothing is sent before setup completes.
   incoming({ setupComplete: {} });
+  assert.equal(await voice.nudge(true), true);
+  const invite = sent.at(-1).clientContent;
+  assert.deepEqual(invite.turns.map(turn => turn.role), ["user"]);
+  assert.match(invite.turns[0].parts[0].text, /^The lesson just opened\./);
+  assert.equal(invite.turnComplete, true);
+  // A quiet learner gets a different line, and no second ask while it is answered.
+  incoming({ serverContent: { modelTurn: { parts: [{ inlineData: { data: btoa("abcd") } }] } } });
   assert.equal(await voice.nudge(), false);
+  incoming({ serverContent: { turnComplete: true } });
+  assert.equal(await voice.nudge(), true);
+  assert.match(sent.at(-1).clientContent.turns[0].parts[0].text, /^The learner has been quiet\./);
   assert.equal(requests.length, 0);
   voice.close();
 });

@@ -195,7 +195,7 @@ export async function talk(client, env, provider, renderer, finish, continuous =
     const type = message?.type;
     if (type === "stop") return stop();
     // An invitation is optional by nature: never end a lesson over one.
-    if (type === "nudge" && !(continuous && phase === "listening" && provider === "openai")) return;
+    if (type === "nudge" && !(continuous && phase === "listening")) return;
     if (continuous && phase !== "connecting") {
       if (type === "interrupt") {
         // A cut arriving after the turn ended must leave the next caption prefix intact.
@@ -213,8 +213,8 @@ export async function talk(client, env, provider, renderer, finish, continuous =
       if (provider === "openai" && phase === "listening") {
         if (type === "speech") return voice.speech();
         if (type === "pause") return voice.pause(message.silence);
-        if (type === "nudge") return voice.nudge(message.greeting === true);
       }
+      if (type === "nudge") return voice.nudge(message.greeting === true);
     }
     if (type === "start" && phase === "idle") {
       phase = "listening";
