@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { packMemory, readMemory, loadMemory, saveMemory } from "./memory.js";
+import { clearMemory, packMemory, readMemory, loadMemory, saveMemory } from "./memory.js";
 
 test("memory keeps recent text turns, bounded and paired", () => {
   const long = "x".repeat(1000);
@@ -74,4 +74,20 @@ test("no subject means no memory, not a shared one", async () => {
   for (const sub of ["", "   ", null, undefined, 42]) assert.deepEqual(await loadMemory(env, sub), []);
   await saveMemory(env, "", [{ role: "user", content: "Bonjour" }]);
   assert.deepEqual([...store.keys()], ["memory:v1"]);
+});
+
+// Asking for no record has to remove the copy an earlier call left behind.
+test("clearing memory deletes only that learner's key and never throws", async () => {
+  const store = new Map([
+    ["memory:v2:alice%40example.test", JSON.stringify([{ role: "user", content: "Je m'appelle Alice" }])],
+    ["memory:v2:bob%40example.test", JSON.stringify([{ role: "user", content: "Je m'appelle Bob" }])],
+  ]);
+  const env = { KV: { delete: async key => store.delete(key) } };
+  await clearMemory(env, "alice@example.test");
+  assert.deepEqual([...store.keys()], ["memory:v2:bob%40example.test"]);
+  for (const sub of ["", "   ", null, undefined, 42]) await clearMemory(env, sub);
+  assert.deepEqual([...store.keys()], ["memory:v2:bob%40example.test"]);
+  await clearMemory({}, "alice@example.test");
+  await clearMemory({ KV: { delete: async () => { throw Error("private"); } } }, "alice@example.test");
+  await clearMemory(undefined, "alice@example.test");
 });

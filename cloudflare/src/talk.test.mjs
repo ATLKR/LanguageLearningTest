@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { talk } from "./talk.js";
 
-async function connect(t, renderer, provider = "gemini", continuous = false, analyze, extra, learner = "learner-a") {
+async function connect(t, renderer, provider = "gemini", continuous = false, analyze, extra, learner = "learner-a", remember = false) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
   function socket() {
     return Object.assign(new EventTarget(), {
@@ -28,7 +28,7 @@ async function connect(t, renderer, provider = "gemini", continuous = false, ana
   });
   const finish = t.mock.fn(() => client.close());
   const cleanup = await talk(client, { GEMINI_API_KEY: "example", OPENAI_API_KEY: "example", ...extra },
-    provider, renderer, finish, continuous, undefined, "", learner);
+    provider, renderer, finish, continuous, undefined, "", learner, remember);
   t.after(cleanup);
   upstream.push(provider === "openai" ? { type: "session.started" } : { setupComplete: {} });
   client.push({ type: "start" });
@@ -570,7 +570,7 @@ test("the previous lesson's last lines reach Astra, and a finished turn is store
   const { client, turns, upstream } = await connect(t, undefined, "openai", true, undefined, {
     KV: { get: async key => { read.push(key); return JSON.stringify(memory); },
       put: async (key, value) => stored.push([key, value]) },
-  }, "learner-a");
+  }, "learner-a", true);
   client.push({ type: "end" });
   client.push({ type: "start" });
   client.push({ type: "nudge", greeting: true });
@@ -583,7 +583,7 @@ test("the previous lesson's last lines reach Astra, and a finished turn is store
   // A finished reply persists the updated transcript for the next call.
   upstream.push({ type: "session.output_audio.delta", delta: btoa("ÿ".repeat(800)) });
   upstream.push({ type: "session.output_transcript.delta", delta: "Bonjour !" });
-  upstream.push({ type: "session.output_audio.delta", delta: btoa(" ".repeat(64000)) });
+  upstream.push({ type: "session.output_audio.delta", delta: btoa("\u0000".repeat(64000)) });
   t.mock.timers.tick(1500);
   await tick();
   // Both the read and the write belong to this learner, not to a shared key.
@@ -593,4 +593,27 @@ test("the previous lesson's last lines reach Astra, and a finished turn is store
   const saved = JSON.parse(stored[0][1]);
   assert.equal(saved.at(-1).content, "Bonjour !");
   assert.ok(saved.length <= 12);
+});
+
+// The record switch is off unless the learner turns it on: nothing is read
+// back, nothing is written, and an earlier copy is deleted when the call opens.
+test("with the record switch off nothing is read back or kept", async t => {
+  const read = [], stored = [], cleared = [];
+  const { client, upstream } = await connect(t, undefined, "openai", true, undefined, {
+    KV: { get: async key => { read.push(key); return JSON.stringify([{ role: "user", content: "old" }]); },
+      put: async (key, value) => stored.push([key, value]),
+      delete: async key => cleared.push(key) },
+  }, "learner-a");
+  assert.deepEqual(cleared, ["memory:v2:learner-a"]);
+  assert.deepEqual(read, []);
+  client.push({ type: "end" });
+  client.push({ type: "start" });
+  client.push({ type: "nudge", greeting: true });
+  await tick();
+  upstream.push({ type: "session.output_audio.delta", delta: btoa("y".repeat(800)) });
+  upstream.push({ type: "session.output_transcript.delta", delta: "Bonjour !" });
+  upstream.push({ type: "session.output_audio.delta", delta: btoa("".repeat(64000)) });
+  t.mock.timers.tick(1500);
+  await tick();
+  assert.deepEqual(stored, []);
 });

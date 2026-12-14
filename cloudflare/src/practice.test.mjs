@@ -105,6 +105,8 @@ assert.equal(browser.window.scrollY, 0);
 assert.equal(ui.practice.focused, true);
 assert.equal(ws.url.searchParams.get("continuous"), "1");
 assert.equal(ws.url.searchParams.get("level"), "a1");
+// No record switch, no server copy: the worker is told so on the socket itself.
+assert.equal(ws.url.searchParams.get("memory"), "0");
 ws.emit("ready", {rate:24000, gpu:true});
 assert.equal(permissions, 0);
 assert.deepEqual(ws.sent, []);
@@ -1517,6 +1519,7 @@ ui.keepTalk.checked = true;
 ui.keepTalk.onchange();
 assert.equal(disk.get("camille.keep"), "1");
 await ui.begin.onclick();
+assert.equal(ws.url.searchParams.get("memory"), "1");
 assert.equal(ui.practice.hidden, false);
 ws.emit("ready",{gpu:false,rate:16000});
 ws.emit("caption",{role:"user",text:"Je prends un thé."});

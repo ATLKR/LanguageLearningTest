@@ -38,6 +38,14 @@ export async function loadMemory(env, sub) {
   catch { return []; }
 }
 
+// Turning the record switch off must remove the server copy too, not just the
+// local list: a learner who asked for no record should leave none behind.
+export async function clearMemory(env, sub) {
+  const key = memoryKey(sub);
+  if (!key || !env?.KV?.delete) return;
+  try { await env.KV.delete(key); } catch { /* Memory is a convenience. */ }
+}
+
 export async function saveMemory(env, sub, history) {
   const key = memoryKey(sub);
   if (!key || !env?.KV?.put) return;

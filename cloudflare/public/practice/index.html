@@ -80,8 +80,8 @@
           </details>
           <details id="notes" class="note">
             <summary>대화 기록</summary>
-            <label class="toggle">이 기기에 대화 기록 남기기<input id="keepTalk" type="checkbox" role="switch" aria-describedby="talkNote"></label>
-            <p id="talkNote" class="note">켜면 최근 60줄만 이 브라우저에 저장하고, 끄면 바로 지워요. 서버에는 남지 않아요.</p>
+            <label class="toggle">대화 기록 남기기<input id="keepTalk" type="checkbox" role="switch" aria-describedby="talkNote"></label>
+            <p id="talkNote" class="note">켜면 최근 60줄을 이 브라우저에 저장하고, 다음 수업에서 이어가도록 최근 열두 번의 주고받음을 서버에 14일 동안 보관해요. 끄면 둘 다 바로 지워요.</p>
             <pre id="lastTalk" tabindex="0" aria-label="저장된 대화"></pre>
           </details>
           <button id="finishSaved" type="button" hidden>이전 수업 종료</button>
@@ -191,7 +191,7 @@
       <summary>개인정보 처리방침</summary>
       <p>연결 진단에는 최근 24건의 수업 연결·GPU 처리 단계와 시각을 보관해요. Cloudflare 로그와 추적에는 요청 상태와 처리 시간이 기록돼요. 진단 기록에 음성, 영상, 대화 내용은 저장하지 않아요.</p>
       <p>정밀 립싱크 수업 중 다른 앱으로 전환하면 마이크와 카메라 전송이 멈춰요. 10분 안에 돌아오면 같은 수업에 다시 연결하고 마이크는 이전 설정을 따라요. 새로고침하면 음소거로 연결해요. 카메라는 직접 다시 켜야 해요. 수업을 이어가도록 탭에 임시 수업 번호와 모델 이름을 저장해요. GPU가 필요 없을 때는 ‘종료’를 눌러 주세요.</p>
-      <p>‘대화 기록’에서 기록을 켜면 최근 60줄을 이 브라우저에만 저장하고, 끄면 바로 지워요. 서버에는 대화 내용을 저장하지 않아요.</p>
+      <p>‘대화 기록’을 켜면 최근 60줄을 이 브라우저에 저장하고, 마지막 열두 번의 주고받음(한 번에 400자까지)을 Worker 저장소(KV)에 14일 동안 보관해 다음 수업에서 이어가요. 끄면 브라우저 기록과 서버 사본을 함께 지워요. 켜지 않으면 서버에 대화가 남지 않아요.</p>
       <p>Camille은 개인용 회화 연습 서비스예요. Cloudflare Worker가 계정과 이용 권한을 확인하고, 브라우저는 서명된 로그인 쿠키를 최대 30일 보관해요.</p>
       <p>정밀 립싱크는 일반 로그인과 별도로 Google 계정·이메일 확인과 Colab 런타임 관리 권한을 요청해요. 브라우저는 이메일과 접근 토큰, 발급된 갱신 토큰을 암호화된 쿠키에 최대 1시간 보관해요. 로그아웃하면 로그인 쿠키와 Google 연결 쿠키를 지워요.</p>
       <p>오프라인 액세스에 동의하면 정밀 립싱크 대화 중에만 갱신 토큰을 사용해 연결을 유지해요. 대화 전에는 정밀 립싱크를 선택하고 ‘Google 연결 갱신’을 눌러 직접 갱신할 수 있어요. 연결은 다른 기기에서도 이어지도록 Worker 저장소(KV)에 갱신 토큰과 함께 1년 동안 보관하고, 만료가 가까워지면 수업을 시작할 때 새 접근 토큰으로 바꿔 둬요. 지우고 싶으면 <a href="https://myaccount.google.com/connections" rel="noreferrer">Google 연결 관리</a>에서 Camille의 접근을 취소하고 알려 주세요.</p>

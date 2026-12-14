@@ -383,12 +383,17 @@ for (const [label, receipt, replies, expected] of [
 
 // The voice session carries the signed-in subject, so Camille can only recall
 // the learner who is speaking now.
-test("an audio lesson reads memory for the signed-in subject", async t => {
+// Memory is opt-in: the learner's record switch rides on the socket as memory=1.
+async function audioLesson(t, query) {
   const { lesson } = scenario(t, undefined, []);
   const tasks = [];
   lesson.ctx.waitUntil = task => tasks.push(task);
-  const read = [];
-  lesson.env.KV = { get: async key => { read.push(key); }, put: async () => {} };
+  const read = [], cleared = [];
+  lesson.env.KV = {
+    get: async key => { read.push(key); },
+    put: async () => {},
+    delete: async key => { cleared.push(key); },
+  };
   globalThis.WebSocketPair = class {
     constructor() {
       const socket = Object.assign(new EventTarget(), {
@@ -401,11 +406,24 @@ test("an audio lesson reads memory for the signed-in subject", async t => {
   t.after(() => { delete globalThis.WebSocketPair; });
   t.mock.method(globalThis, "Response", function (_, init) { return init; });
   const response = await lesson.fetch(new Request(
-    "https://example.test/api/live?continuous=1&provider=gemini",
+    "https://example.test/api/live?continuous=1&provider=gemini" + query,
     { headers: { "x-lesson-sub": "alice@example.test" } }));
   const client = response.webSocket;
   t.after(() => client?.dispatchEvent(new Event("close")));
   await Promise.all(tasks);
   await new Promise(resolve => setImmediate(resolve));
+  return { read, cleared };
+}
+
+test("an audio lesson reads memory for the signed-in subject when asked to", async t => {
+  const { read, cleared } = await audioLesson(t, "&memory=1");
   assert.deepEqual(read, ["memory:v2:alice%40example.test"]);
+  assert.deepEqual(cleared, []);
+});
+
+// No switch, no copy: the default lesson neither reads nor leaves one behind.
+test("a lesson without the record switch reads nothing and clears the copy", async t => {
+  const { read, cleared } = await audioLesson(t, "");
+  assert.deepEqual(read, []);
+  assert.deepEqual(cleared, ["memory:v2:alice%40example.test"]);
 });

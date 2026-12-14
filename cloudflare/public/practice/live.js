@@ -1784,6 +1784,7 @@ async function start(saved, file) {
     url.searchParams.set('gpu', s.gpu ? '1' : '0')
     url.searchParams.set('continuous', '1')
     url.searchParams.set('level', level())
+    url.searchParams.set('memory', $('keepTalk').checked ? '1' : '0')
     try { localStorage.setItem(levelKey, level()) } catch { /* Storage is optional. */ }
     if (room) url.searchParams.set('room', room)
     if (saved) url.searchParams.set('resume', '1')

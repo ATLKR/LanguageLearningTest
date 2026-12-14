@@ -1,8 +1,8 @@
 import { openVoice } from "./voice.js";
-import { loadMemory, saveMemory } from "./memory.js";
+import { clearMemory, loadMemory, saveMemory } from "./memory.js";
 
 export async function talk(client, env, provider, renderer, finish, continuous = false,
-  deliver = event => client.send(JSON.stringify(event)), level = "", learner = "") {
+  deliver = event => client.send(JSON.stringify(event)), level = "", learner = "", remember = false) {
   let voice, timeout, rate, lastInput = 0, lastMessage = Date.now();
   let phase = "connecting", input = 0, output = 0, messages = 0;
   let packet = 0, first = 0, generation = 0, pcm = "", rendering = false;
@@ -161,7 +161,7 @@ export async function talk(client, env, provider, renderer, finish, continuous =
     } else if (event.type === "end") {
       output = 0;
       // Remember the finished exchange so the next call can continue the thread.
-      if (typeof voice?.history === "function") void saveMemory(env, learner, voice.history());
+      if (remember && typeof voice?.history === "function") void saveMemory(env, learner, voice.history());
       clearTimeout(timeout);
       if (!continuous) phase = "idle";
       send(event);
@@ -234,7 +234,11 @@ export async function talk(client, env, provider, renderer, finish, continuous =
   }
 
   try {
-    voice = await openVoice(env, provider, emit, continuous, () => !client.detached, await loadMemory(env, learner), level);
+    // The learner's record switch decides whether the previous exchange is read
+    // back and kept; turning it off clears whatever an earlier call left.
+    if (!remember) await clearMemory(env, learner);
+    const seed = remember ? await loadMemory(env, learner) : [];
+    voice = await openVoice(env, provider, emit, continuous, () => !client.detached, seed, level);
     if (phase === "closed") voice?.close();
     else if (client.readyState !== 1) cleanup();
     else {
