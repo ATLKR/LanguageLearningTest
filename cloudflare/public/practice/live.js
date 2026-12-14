@@ -18,7 +18,11 @@ function restoreLevel() {
 // A learner who needs the slow read needs it every visit, so the choice outlives
 // the tab. Only the two offered rates are honoured.
 function showSpeed() {
-  $('speed').textContent = speed === 1 ? '1.0×' : '0.75×'
+  const label = speed === 1 ? '1.0×' : '0.75×'
+  $('speed').textContent = label
+  // The visible text is a rate, not a name: a screen reader should say what the
+  // control is as well as where it stands.
+  $('speed').setAttribute('aria-label', '재생 속도 ' + label)
 }
 function restoreSpeed() {
   let saved

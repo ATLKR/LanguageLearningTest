@@ -109,15 +109,14 @@
 
       <section id="practice" aria-label="화상 수업" hidden>
         <p id="avatarStatus" class="note" hidden></p>
-        <div id="captions" lang="fr" role="region" aria-label="Sous-titres" tabindex="0">
+        <div id="captions" role="region" aria-label="대화 자막" tabindex="0">
           <p id="user"></p>
-          <p id="tutor"></p>
+          <p id="tutor" lang="fr"></p>
         </div>
         <nav id="sources" aria-label="웹 검색 출처" hidden></nav>
-        <span id="speedHint" hidden>재생 속도 변경</span>
         <div class="controls">
           <button id="subs" aria-pressed="true" aria-controls="captions">자막 켜짐</button>
-          <button id="speed" title="재생 속도 변경" aria-describedby="speedHint">1.0×</button>
+          <button id="speed" title="재생 속도 변경" aria-label="재생 속도 1.0×">1.0×</button>
           <button id="repeat" disabled>다시 듣기</button>
         </div>
         <p class="note" id="cameraNote" role="status"></p>

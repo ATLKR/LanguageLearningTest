@@ -7,7 +7,8 @@ import vm from "node:vm";
 const read = name => readFileSync(new URL("../public/practice/" + name, import.meta.url), "utf8");
 const noop = () => {};
 const ui = Object.fromEntries([...read("index.html").matchAll(/ id="(\w+)"/g)].map(([, id]) => [
-  id, { textContent:"", classList:{toggle:noop, remove:noop}, removeAttribute:noop },
+  id, { textContent:"", classList:{toggle:noop, remove:noop}, removeAttribute:noop,
+    setAttribute:(name, value) => { ui[id].attributes ||= {}; ui[id].attributes[name] = value } },
 ]));
 const provider = { value:"gemini" };
 const radios = [{ value:"a1", checked:true }, { value:"b1", checked:false }, { value:"b2", checked:false }];
@@ -1506,6 +1507,10 @@ assert.equal(ui.speed.textContent, "0.75×");
 ui.speed.onclick();
 assert.equal(disk.get("camille.speed"), "1");
 assert.equal(ui.speed.textContent, "1.0×");
+// The visible text is a rate, so the accessible name carries what it controls.
+assert.equal(ui.speed.attributes["aria-label"], "재생 속도 1.0×");
+assert.match(read("index.html"), /aria-label="대화 자막"/);
+assert.match(read("index.html"), /<p id="tutor" lang="fr">/);
 
 // A recap older than a week is history, not a reminder.
 const showRecap = vm.runInContext("showRecap", browser);
