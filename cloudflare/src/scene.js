@@ -238,7 +238,7 @@ export async function createCamille(canvas) {
   let jaw = 0, round = 0, mask = 0, attention = 0, emphasis = 0, move = 1
   const start = performance.now()
   return {
-    update({speaking,listening,volume,vowel,spread=.4,userVoice,pose:gpu,heldPose,mode='conversation',thinking,resumed,cue}) {
+    update({speaking,listening,volume,vowel,spread=.5,userVoice,pose:gpu,heldPose,mode='conversation',thinking,resumed,cue}) {
       const now = performance.now()
       if (gpu && gpu.length !== packetSize) gpu = null
       // A fixed 28 ms gate misses 25 fps at 72 Hz. Leave a tick of slack for a
@@ -275,7 +275,7 @@ export async function createCamille(canvas) {
       jaw = gpu ? gpu[0]/255 : damp(jaw,speaking ? Math.min(1,(.18+.82*vowel)*2*volume) : gasp,26,dt)
       // Rounding is the other axis: a dark spectrum is a rounded /u/, a bright one
       // a spread /i/, and an open /a/ lands in between without either extreme.
-      round = damp(round,speaking ? jaw*(.55-spread) : 0,19,dt)
+      round = damp(round,speaking ? jaw*(.55-spread)*1.8 : 0,19,dt)
       if (uniforms.atlas.value!==portrait) ready = damp(ready,1,15,dt)
       uniforms.neutral.value = ready*(1-smile)*(1-gasp)
       // Invert kernel.js's Z displacement at the upper lip centre (unit
@@ -285,7 +285,7 @@ export async function createCamille(canvas) {
       // The pursed crop has no teeth, so it only covers a small, dark opening
       // where a rounded /u/ or /o/ would hide them anyway.
       const coverage = gpu ? THREE.MathUtils.clamp((protrusion-.04)/.66,0,1)
-        : (1-smoothstep(jaw,.22,.34))*(1-smoothstep(spread,.16,.4))
+        : (1-smoothstep(vowel,.25,.6))*(1-smoothstep(spread,.34,.5))
       // Without phonemes the crop swap lands mid-syllable, so fade it over ~200 ms.
       if (!gpu) mask = damp(mask, coverage, 11, dt)
       const rounded = uniforms.rounded.value = ready*(gpu ? coverage : mask)*smoothstep(jaw,.02,.12)
