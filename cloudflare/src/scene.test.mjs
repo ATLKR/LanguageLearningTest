@@ -276,7 +276,7 @@ await pose(transition,false,640)
 assert.equal(mouthVisible,false)
 assert.equal(material.rounded.value,0)
 // The pursed crop only covers a small, dark opening; an open vowel keeps the incisors.
-await pose({speaking:true,volume:.3,vowel:.08,spread:.08})
+await pose({speaking:true,volume:.5,vowel:.08,spread:.34})
 assert.ok(material.rounded.value>.9)
 await pose({speaking:true,volume:.6,vowel:1,spread:.08})
 assert.ok(material.rounded.value<.1)
@@ -287,7 +287,7 @@ assert.ok(material.rounded.value<.1)
   const leaving = new Map()
   globalThis.performance = {now:() => now}
   globalThis.matchMedia = () => ({matches:false})
-  for (now=40; now<=320; now+=40) scene.update({speaking:true, listening:false, volume:.3, vowel:.1, spread:.1, userVoice:0})
+  for (now=40; now<=320; now+=40) scene.update({speaking:true, listening:false, volume:.5, vowel:.1, spread:.34, userVoice:0})
   const covered = material.rounded.value
   for (; now<=720; now+=40) {
     scene.update({speaking:true, listening:false, volume:1, vowel:1, spread:.1, userVoice:0})
@@ -344,4 +344,9 @@ assert.deepEqual(wrist,fixed)
   // A shared damping rate would leave ~13% of the aperture; closing in 80 ms leaves ~3%.
   assert.ok(shut < wide * .05, `two quiet frames left ${Math.round(shut)} of ${Math.round(wide)}`)
   assert.ok(opened > wide * .6, `two loud frames reached only ${Math.round(opened)} of ${Math.round(wide)}`)
+  // A loud nasal /m/ is dark with no low-harmonic gap, so the lips stay shut even
+  // though the meter is high; a bright closed vowel still parts them a little.
+  const nasal = await run(Array(10).fill({ speaking:true, listening:false, volume:.9, vowel:0, spread:.2, userVoice:0 }))
+  const bright = await run(Array(10).fill({ speaking:true, listening:false, volume:.9, vowel:0, spread:.7, userVoice:0 }))
+  assert.ok(nasal < bright * .35, `nasal opened ${Math.round(nasal)} against a bright ${Math.round(bright)}`)
 }

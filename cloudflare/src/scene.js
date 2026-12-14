@@ -274,7 +274,9 @@ export async function createCamille(canvas) {
       // drops the jaw while an open one does, so the low band scales the opening.
       if (gpu) jaw = gpu[0]/255
       else {
-        const openTo = speaking ? Math.min(1,(.18+.82*vowel)*2*volume) : gasp
+        // A nasal /m/ is loud but dark with no low-harmonic gap: the quiet floor
+        // only opens the jaw while the spectrum still has a bright vowel in it.
+        const openTo = speaking ? Math.min(1,(.18*smoothstep(spread,.2,.5)+.82*vowel)*2*volume) : gasp
         // Lips meet faster than they part, so a bilabial stop closes the mouth.
         jaw = damp(jaw,openTo,openTo < jaw ? 44 : 26,dt)
       }
