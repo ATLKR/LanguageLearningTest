@@ -56,6 +56,17 @@ const unset = { ...env, GOOGLE_OWNER_EMAIL: "" };
 assert.equal((await googleLink(request("/colab/login"), unset, owner)).status, 503);
 assert.equal((await googleLink(request(path, flow), changed, owner)).status, 400);
 assert.equal(calls, 0);
+// A KV stand-in: a successful link mirrors the owner's grant for the app.
+const store = new Map();
+const kv = {
+  put: async (name, value, options) => { store.set(name, { value, options }); },
+  get: async (name, format) => {
+    const entry = store.get(name);
+    if (entry === undefined) return null;
+    return format === "json" ? JSON.parse(entry.value) : entry.value;
+  },
+};
+env.KV = kv;
 const start = Date.now();
 const response = await googleLink(request(path, flow), env, owner);
 assert.equal(response.status, 303);
@@ -76,7 +87,21 @@ const name = cookie.split("=")[0];
 const old = { token: read.token, expires: read.expires };
 const online = await seal(env, { ...old, sub: owner.sub, email: env.GOOGLE_OWNER_EMAIL }, old.expires, name);
 assert.deepEqual(await readLink(request("/", name + "=" + online), env, owner), old);
-assert.equal(await readLink(request("/", cookie), env, other), null);
+const saved = JSON.parse(store.get("colab:owner").value);
+assert.equal(saved.email, env.GOOGLE_OWNER_EMAIL);
+assert.equal(saved.refresh, result.refresh_token);
+assert.equal(store.get("colab:owner").options.expirationTtl, 60 * 24 * 60 * 60);
+// The cookie stays bound to the session that earned it; the server copy is the
+// app's, so a second signed-in device is not left without GPU.
+assert.equal(await readLink(request("/", cookie), { ...env, KV: null }, other), null);
+assert.equal((await readLink(request("/"), env, other)).token, result.access_token);
+assert.equal(await readLink(request("/"), { ...env, KV: null }, other), null);
+assert.equal(await readLink(request("/"), env, null), null);
+// An expired server copy with no refresh grant is no link at all.
+store.set("colab:owner", { value: JSON.stringify({
+  email: env.GOOGLE_OWNER_EMAIL, token: result.access_token, expires: Date.now() - 1000,
+}), options: {} });
+assert.equal(await readLink(request("/"), env, other), null);
 assert.equal(await readLink(request("/", cookie), changed, owner), null);
 assert.equal(await readLink(request("/", cookie), unset, owner), null);
 assert.equal(await readLink(request("/", cookie + "x"), env, owner), null);
@@ -116,6 +141,15 @@ const renewed = await renewLink(env, read.refresh);
 assert.equal(renewed.token, fresh.access_token);
 assert.equal(renewed.refresh, read.refresh);
 assert.ok(renewed.expires >= before + 1800000 && renewed.expires <= Date.now() + 1800000);
+// A server copy about to expire is renewed in place, so the device that linked
+// today is not the only one that works tomorrow.
+store.set("colab:owner", { value: JSON.stringify({
+  email: env.GOOGLE_OWNER_EMAIL, token: "stale", refresh: read.refresh, expires: before - 1000,
+}), options: {} });
+const pulled = await readLink(request("/"), env, other);
+assert.equal(pulled.token, fresh.access_token);
+assert.equal(pulled.refresh, read.refresh);
+assert.equal(JSON.parse(store.get("colab:owner").value).token, fresh.access_token);
 const rotated = crypto.randomUUID();
 reply = () => Response.json({ ...fresh, scope: result.scope, refresh_token: rotated });
 assert.equal((await renewLink(env, read.refresh)).refresh, rotated);

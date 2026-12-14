@@ -3,6 +3,9 @@ import { base64url, EncryptJWT, jwtDecrypt } from "jose";
 const SCOPES = ["openid", "email", "https://www.googleapis.com/auth/colaboratory"];
 const FLOW = "__Host-camille_colab_flow";
 const LINK = "__Host-camille_colab";
+// Server copy of the owner's grant, keyed for the whole app, 60 days.
+const OWNER = "colab:owner";
+const OWNER_TTL = 60 * 24 * 60 * 60;
 const digest = async text =>
   new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 
@@ -51,13 +54,42 @@ function approvedScopes(scope) {
 
 export async function readLink(request, env, session) {
   const data = await unseal(env, readCookie(request, LINK), LINK);
-  if (!session?.sub || data?.sub !== session.sub || data.expires <= Date.now() ||
-      !env.GOOGLE_OWNER_EMAIL || data.email !== env.GOOGLE_OWNER_EMAIL) return null;
-  // Cookies from a previous online-only consent have no refresh grant.
-  return { token: data.token, expires: data.expires, ...(data.refresh && { refresh: data.refresh }) };
+  if (session?.sub && data?.sub === session.sub && data.expires > Date.now() &&
+      env.GOOGLE_OWNER_EMAIL && data.email === env.GOOGLE_OWNER_EMAIL) {
+    // Cookies from a previous online-only consent have no refresh grant.
+    return { token: data.token, expires: data.expires, ...(data.refresh && { refresh: data.refresh }) };
+  }
+  return ownerLink(env, session);
 }
 
 const validToken = value => typeof value === "string" && /^\S+$/.test(value);
+
+// A cookie dies with its browser, so a learner who linked on the laptop has no
+// GPU on the phone. The same grant is kept for the one owner account in KV and
+// handed to any session the app has signed in.
+async function saveOwnerLink(env, link, email) {
+  try {
+    await env.KV?.put(OWNER, JSON.stringify({ email, ...link }), { expirationTtl: OWNER_TTL });
+  } catch {}
+}
+
+async function ownerLink(env, session) {
+  if (!session?.sub) return null;
+  let saved = null;
+  try { saved = await env.KV?.get(OWNER, "json"); } catch {}
+  if (!saved || saved.email !== env.GOOGLE_OWNER_EMAIL || !validToken(saved.token)) return null;
+  // Lesson start wants 20 minutes of life left; renew a little before that.
+  if (saved.expires <= Date.now() + 25 * 60000 && validToken(saved.refresh)) {
+    try {
+      const next = await renewLink(env, saved.refresh);
+      await saveOwnerLink(env, next, saved.email);
+      return { token: next.token, expires: next.expires, refresh: next.refresh };
+    } catch {}
+  }
+  if (saved.expires <= Date.now()) return null;
+  const { token, expires, refresh } = saved;
+  return { token, expires, ...(refresh && { refresh }) };
+}
 
 async function exchange(env, grant) {
   const { GOOGLE_CLIENT_ID: client_id, GOOGLE_CLIENT_SECRET: client_secret } = env;
@@ -156,6 +188,7 @@ export async function googleLink(request, env, session) {
   if (ttl < 1) return fail(502, "Google 인증이 만료됐습니다.");
   const linked = await seal(env, { sub: session.sub, email, ...link }, link.expires, LINK);
   if (linked.length > 3900) return fail(502, "인증 응답이 브라우저 저장 한도를 넘었습니다.");
+  await saveOwnerLink(env, link, email);
   headers.append("Set-Cookie", cookie(LINK, linked, ttl));
   return redirect("/");
 }
