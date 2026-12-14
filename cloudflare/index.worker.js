@@ -37,7 +37,10 @@ export default {
       const headers = new Headers(asset.headers);
       headers.set("Referrer-Policy", "no-referrer");
       headers.set("Permissions-Policy", "microphone=(self), camera=(self)");
-      if (asset.ok && ["/practice/studio.webp", "/practice/expression.webp", "/practice/articulation.webp", "/practice/hand.webp"].includes(path)) {
+      // These are photographs of one face plus the layers that move it; they change
+      // when the avatar does, never in between. studio-lite is the first frame a
+      // returning learner sees, so it is the one worth caching hardest.
+      if (asset.ok && ["/practice/studio-lite.webp", "/practice/studio.webp", "/practice/expression.webp", "/practice/articulation.webp", "/practice/hand.webp"].includes(path)) {
         headers.set("Cache-Control", "public, max-age=86400");
       } else {
         headers.set("Cache-Control", "no-cache");
