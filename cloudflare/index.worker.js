@@ -37,7 +37,7 @@ export default {
       const headers = new Headers(asset.headers);
       headers.set("Referrer-Policy", "no-referrer");
       headers.set("Permissions-Policy", "microphone=(self), camera=(self)");
-      if (asset.ok && ["/practice/studio.webp", "/practice/camille.webp", "/practice/expression.webp", "/practice/articulation.webp", "/practice/hand.webp"].includes(path)) {
+      if (asset.ok && ["/practice/studio.webp", "/practice/expression.webp", "/practice/articulation.webp", "/practice/hand.webp"].includes(path)) {
         headers.set("Cache-Control", "public, max-age=86400");
       } else {
         headers.set("Cache-Control", "no-cache");
