@@ -53,6 +53,91 @@ function mouth(bins, step) {
   }
 }
 
+// The 600-1000 Hz share only sees low vowels, so /e/ and /o/ barely opened the
+// jaw. F1 does track vowel height: LPC on 16 kHz decimated samples, roots by
+// Durand-Kerner, lowest root under 1200 Hz with bandwidth under 400.
+function f1Open(samples, rate) {
+  const D = Math.max(2, Math.round(rate / 16000)), length = Math.floor(samples.length / D)
+  if (length < 200) return 0
+  const x = new Float64Array(length)
+  let energy = 0
+  for (let i = 0; i < length; i++) {
+    let sum = 0
+    for (let k = 0; k < D; k++) sum += samples[i * D + k]
+    x[i] = sum / D
+    energy += x[i] * x[i]
+  }
+  if (!(energy > 1e-6)) return 0
+  for (let i = length - 1; i > 0; i--) x[i] -= .97 * x[i - 1]
+  for (let i = 0; i < length; i++) x[i] *= .54 - .46 * Math.cos(2 * Math.PI * i / (length - 1))
+  const order = 12, r = new Float64Array(order + 1)
+  for (let lag = 0; lag <= order; lag++) {
+    let sum = 0
+    for (let i = lag; i < length; i++) sum += x[i] * x[i - lag]
+    r[lag] = sum
+  }
+  if (!(r[0] > 1e-12)) return 0
+  const a = new Float64Array(order + 1), temp = new Float64Array(order + 1)
+  a[0] = 1
+  let err = r[0]
+  for (let i = 1; i <= order; i++) {
+    let acc = r[i]
+    for (let j = 1; j < i; j++) acc -= a[j] * r[i - j]
+    const k = acc / err
+    for (let j = 1; j < i; j++) temp[j] = a[j] - k * a[i - j]
+    temp[i] = k
+    for (let j = 1; j <= i; j++) a[j] = temp[j]
+    err *= 1 - k * k
+    if (!(err > 0)) return 0
+  }
+  // Durand-Kerner on z^p - a1 z^(p-1) - ... - ap.
+  const zr = new Float64Array(order), zi = new Float64Array(order)
+  for (let i = 0; i < order; i++) {
+    const ang = 2 * Math.PI * i / order + .4
+    zr[i] = .9 * Math.cos(ang)
+    zi[i] = .9 * Math.sin(ang)
+  }
+  for (let iter = 0; iter < 30; iter++) {
+    let delta = 0
+    for (let k = 0; k < order; k++) {
+      let pr = 1, pi = 0
+      for (let n = 1; n <= order; n++) {
+        const nr = pr * zr[k] - pi * zi[k] - a[n]
+        pi = pr * zi[k] + pi * zr[k]
+        pr = nr
+      }
+      let dr = 1, di = 0
+      for (let j = 0; j < order; j++) {
+        if (j === k) continue
+        const rr = zr[k] - zr[j], ri = zi[k] - zi[j]
+        const nr = dr * rr - di * ri
+        di = dr * ri + di * rr
+        dr = nr
+      }
+      const den = dr * dr + di * di
+      if (!(den > 1e-18)) continue
+      const qr = (pr * dr + pi * di) / den, qi = (pi * dr - pr * di) / den
+      zr[k] -= qr
+      zi[k] -= qi
+      delta = Math.max(delta, Math.hypot(qr, qi))
+    }
+    if (delta < 1e-8) break
+  }
+  const hz = rate / D
+  let f1 = 0
+  for (let k = 0; k < order; k++) {
+    if (zi[k] <= 0) continue
+    const f = Math.atan2(zi[k], zr[k]) / (2 * Math.PI) * hz
+    const bw = -Math.log(Math.max(1e-6, Math.hypot(zr[k], zi[k]))) * hz / Math.PI
+    // Roots above 900 Hz are F2 of a closing mouth, not a taller jaw; the
+    // mapping saturates at 900 anyway, and the band share covers /a/.
+    if (f > 200 && f < 900 && bw < 400 && (!f1 || f < f1)) f1 = f
+  }
+  if (!f1) return 0
+  // Female French values measured here: /i/ 268, /e/ 376, /o/ 418, /a/ 944 Hz.
+  return Math.min(1, Math.pow(Math.max(0, (f1 - 300) / 600), .55))
+}
+
 function fallback() {
   active?.check?.clip?.stop()
   $('screen').classList.remove('live3d')
@@ -881,7 +966,9 @@ function draw(s, recovered) {
     if (scene) {
       s.meter.getByteFrequencyData(s.bins)
       const shape = mouth(s.bins, s.ctx.sampleRate / s.meter.fftSize)
-      vowel = shape.open
+      // Band share sees only low vowels; F1 lifts /e/, /o/ and the schwa without
+      // opening the close ones. A hiss reports no voice and contributes nothing.
+      vowel = Math.max(shape.open, f1Open(s.pcm, s.ctx.sampleRate) * shape.voice)
       bright = shape.bright
       voiced = shape.voice
     }

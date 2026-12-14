@@ -1364,6 +1364,29 @@ assert.ok(sibilant.bright > vowelSpectrum.bright);
 assert.ok(sibilant.voice < .05 && loudSibilant.voice < .05, "hiss reports no voice");
 assert.ok(vowelSpectrum.voice > .9, "a vowel reports voice");
 
+// A 600-1000 Hz share only sees low vowels, so the mid ones (/e/, /o/) barely
+// opened the jaw. F1 from an LPC pass lifts them: the four fixtures are the same
+// French vowels Camille speaks, trimmed to the vowel.
+const f1Open = vm.runInContext("f1Open", browser);
+const formant = name => {
+  const bytes = readFileSync(new URL(`./fixtures/vowel-${name}.wav`, import.meta.url));
+  const pcm = new Int16Array(bytes.buffer.slice(bytes.byteOffset + 44, bytes.byteOffset + bytes.length));
+  let peak = 0;
+  for (let start = 0; start + 2048 <= pcm.length; start += 480) {
+    const samples = new Float32Array(2048);
+    for (let i = 0; i < 2048; i++) samples[i] = pcm[start + i] / 32768;
+    peak = Math.max(peak, f1Open(samples, 48000));
+  }
+  return peak;
+};
+const height = { i: formant("i"), e: formant("e"), o: formant("o"), a: formant("a") };
+assert.equal(height.i, 0, "a close /i/ leaves the jaw alone");
+assert.ok(height.e > .3, `French /e/ opens the jaw (${height.e})`);
+assert.ok(height.o > .3, `French /o/ opens the jaw (${height.o})`);
+assert.ok(height.a > height.o && height.a > height.e, `open /a/ tops the mid rows (${JSON.stringify(height)})`);
+assert.equal(f1Open(new Float32Array(2048), 48000), 0, "silence has no formant");
+assert.equal(f1Open(new Float32Array(120), 48000), 0, "a window too short to resolve a formant reports nothing");
+
 // A finished lesson leaves one short line for the next visit.
 const recapText = vm.runInContext("recapText", browser);
 assert.equal(recapText({ ms: 252000, turns: 12, line: "Ah, la Bretagne !", level: "b1" }),

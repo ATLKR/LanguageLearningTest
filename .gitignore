@@ -12,6 +12,8 @@ data/
 dist/
 *.mp4
 *.wav
+# 렌더 판정용 보이스 픽스처 (테스트가 읽습니다)
+!cloudflare/src/fixtures/*.wav
 
 # Worker 빌드 산출물 (make_colab_bundle.py 로 생성)
 cloudflare/public/bundle.zip
