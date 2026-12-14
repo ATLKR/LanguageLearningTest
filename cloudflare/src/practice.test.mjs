@@ -479,8 +479,8 @@ ws.emit("ready", {rate:24000, gpu:true});
 await tick();
 assert.deepEqual(ws.sent, ["start"]);
 await ui.talk.onclick();
-let retry;
-browser.setTimeout = fn => { retry = fn; };
+let retry, retryMs;
+browser.setTimeout = (fn, ms) => { retry = fn; retryMs = ms; };
 ws.readyState = 3;
 ws.onclose();
 retry();
@@ -532,9 +532,15 @@ for (let i=0; i<3; i++) {
   assert.equal(ws.url.searchParams.get("resume"), "1");
 }
 retry = undefined;
+retryMs = undefined;
 ws.onclose();
-assert.equal(retry, undefined);
+// Out of fast passes the room is still held for ten minutes, so it keeps trying
+// on its own instead of leaving the learner with a button to notice.
+assert.equal(typeof retry, "function");
+assert.equal(retryMs, 60000);
+assert.match(ui.status.textContent, /1분마다 다시 시도/);
 assert.equal(ui.talk.textContent, "다시 연결");
+assert.equal(ui.talk.disabled, false);
 await ui.talk.onclick();
 assert.equal(ws.url.searchParams.get("room"), room);
 ui.finish.onclick();

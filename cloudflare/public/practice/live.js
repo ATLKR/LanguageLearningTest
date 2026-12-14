@@ -458,7 +458,11 @@ function detach(retry = false) {
     status('연결이 끊겨 같은 수업에 다시 연결하고 있어요.')
     parked.retry = setTimeout(resume, 1000 * 2 ** s.attempts)
   } else {
-    status('수업에 연결하지 못했어요. 10분이 지나면 GPU를 반납해요.')
+    // Three fast passes cover a short outage. Past that the room is still held
+    // for ten minutes, so keep trying once a minute instead of dead-ending on a
+    // button the learner has to notice, and leave the button as an escape hatch.
+    status('연결이 계속 끊겨요. 1분마다 다시 시도하고, 10분이 지나면 GPU를 반납해요.')
+    parked.retry = setTimeout(resume, 60000)
     $('talk').textContent = '다시 연결'
     $('talk').disabled = false
   }
