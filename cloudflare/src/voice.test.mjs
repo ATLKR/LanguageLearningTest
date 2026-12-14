@@ -709,6 +709,17 @@ test("a quiet learner gets a text-only invitation that still reads aloud", async
   voice.close();
 });
 
+test("an opening greeting asks for one short hello instead of the quiet wording", async t => {
+  const { incoming, emit, requests, sent } = service(t);
+  const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
+  incoming({ type: "session.started" });
+  assert.equal(await voice.nudge(true), true);
+  const content = requests[0].input.at(-1).content;
+  assert.match(content[1].text, /Greet/);
+  assert.match(sent.at(-1).content, /<say>Très bien !<\/say>/);
+  voice.close();
+});
+
 test("a nudge never runs during a turn, inside a readout or without GPT-Live", async t => {
   const { incoming, emit, events, requests } = service(t);
   const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);

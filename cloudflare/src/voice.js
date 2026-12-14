@@ -115,7 +115,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   }
 
   // A quiet learner gets an invitation, not dead air. Only a real silence asks.
-  async function nudge() {
+  async function nudge(greeting = false) {
     if (!gpt || !ready || closed || reading || request || recording || queued) return false;
     if (samples.length) return false;
     const pausedAt = Date.now();
@@ -125,7 +125,9 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     try {
       const recent = frames.filter(f => Date.now() - f.at < 5000).map(f => f.data);
       const result = await understand({ key, instructions: teacher, frames: recent, mode, history,
-        signal: current.signal, note: "The learner has been quiet. Invite them to keep going in one short sentence." });
+        signal: current.signal, note: greeting
+          ? "The lesson just opened. Greet the learner in one short French sentence and invite them to answer."
+          : "The learner has been quiet. Invite them to keep going in one short sentence." });
       if (closed || request !== current) return false;
       deliver(result, current, pausedAt, false);
       return true;

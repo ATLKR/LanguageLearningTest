@@ -765,6 +765,12 @@ function draw(s, recovered) {
   const speaking = !!s?.sources.size
   // A stalled learner hears one short invitation instead of dead air.
   const quiet = performance.now() - Math.max(s?.voiceAt ?? 0, s?.lastTurnAt ?? 0, s?.started ?? 0)
+  // A new lesson opens with one short hello instead of an empty screen.
+  if (s && !s.check && s.rate && !s.thinking && !speaking && !s.greeted && !s.voiceAt && quiet > 3000) {
+    s.greeted = true
+    s.lastTurnAt = performance.now()
+    send(s, 'nudge', { greeting: true })
+  }
   if (s && !s.check && s.rate && !s.muted && !s.thinking && !speaking && (s.nudges ?? 0) < 2 && quiet > 25000) {
     s.nudges = (s.nudges ?? 0) + 1
     s.lastTurnAt = performance.now()

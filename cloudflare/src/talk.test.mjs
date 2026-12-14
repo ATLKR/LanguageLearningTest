@@ -511,3 +511,15 @@ test("a silence invitation asks Astra without audio and never ends the lesson", 
   assert.equal(turns.length, 1)
   assert.equal(finish.mock.callCount(), 0)
 })
+
+test("an opening greeting reaches Astra with its own wording and no clip", async t => {
+  const { client, turns, finish } = await connect(t, undefined, "openai", true)
+  client.push({ type: "end" })
+  client.push({ type: "start" })
+  client.push({ type: "nudge", greeting: true })
+  await tick()
+  assert.equal(turns.length, 1)
+  assert.match(turns[0].input.at(-1).content[1].text, /Greet/)
+  assert.ok(!turns[0].input.at(-1).content.some(part => part.type === "input_audio"))
+  assert.equal(finish.mock.callCount(), 0)
+})
