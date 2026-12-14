@@ -261,7 +261,9 @@ function geometry() {
         if (f>=.16) {
           // Fingers emerge from the palm in shadow. Fade it out over the proximal phalanx.
           const web = 1-.34*Math.max(0,1-(f-.16)/.42)
-          ring(radius*r,radius*r*.94,(.65+.35*shade)*web,f)
+          // The knuckles catch the window light between the two creases.
+          const knuckle = 1+.09*Math.exp(-(((f-.32)/.07)**2))+.07*Math.exp(-(((f-.63)/.06)**2))
+          ring(radius*r,radius*r*.94,(.65+.35*shade)*web*knuckle,f)
         }
         prev = f
         angle = next
