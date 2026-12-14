@@ -99,6 +99,30 @@ ws.emit("status", {message:"GPU"});
 assert.equal(ui.status.textContent, voice);
 assert.equal(ui.avatarStatus.textContent, "GPU");
 const audio = {data:btoa("\0".repeat(19200))};
+// A silent lesson gets one hello, then one invitation, each on its own clock.
+// A fresh page must not wait ten seconds for its first hello.
+const real = browser.performance.now.bind(browser.performance);
+const sentBefore = ws.sent.slice(), lastBefore = ws.last;
+let offset = 0;
+browser.performance = { now: () => real() + offset };
+const live = vm.runInContext("active", browser);
+offset = 5000;
+live.started = live.lastTurnAt = real();
+frame();
+assert.equal(ws.sent.at(-1), "nudge");
+assert.deepEqual(ws.last, {type:"nudge", greeting:true});
+frame();
+assert.equal(ws.sent.filter(type => type === "nudge").length, 1);
+offset = 30000;
+frame();
+assert.equal(ws.sent.filter(type => type === "nudge").length, 3);
+assert.deepEqual(ws.last, {type:"nudge"});
+frame();
+assert.equal(ws.sent.filter(type => type === "nudge").length, 3);
+// Leave the transport exactly as the rest of the script expects it.
+offset = 0;
+ws.sent.splice(0, ws.sent.length, ...sentBefore);
+ws.last = lastBefore;
 ws.emit("cue", {expression:"smile", gesture:"wave"});
 ws.emit("audio", {...audio,id:1});
 assert.equal(played.length, 1);

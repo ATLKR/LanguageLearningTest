@@ -820,7 +820,7 @@ function draw(s, recovered) {
   // A new lesson opens with one short hello instead of an empty screen.
   // Retry while the tutor has stayed silent; the Worker drops these until it listens.
   if (s && !s.check && s.rate && !s.thinking && !speaking && !s.greeted && !s.voiceAt && quiet > 3000 &&
-      (s.greets ?? 0) < 3 && performance.now() - (s.greetAt ?? 0) > 10000) {
+      (s.greets ?? 0) < 3 && (!s.greetAt || performance.now() - s.greetAt > 10000)) {
     s.greets = (s.greets ?? 0) + 1
     s.greetAt = performance.now()
     s.lastTurnAt = performance.now()
