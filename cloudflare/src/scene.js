@@ -286,7 +286,9 @@ export async function createCamille(canvas) {
         // loud phrase pinned the jaw at 1, where /e/ and /a/ drew the same mouth.
         const openTo = speaking ? Math.min(1,(floor+.82*vowel)*(.6+.6*volume)) : gasp
         // Lips meet faster than they part, so a bilabial stop closes the mouth.
-        jaw = damp(jaw,openTo,openTo < jaw ? 44 : 26,dt)
+        // Opening at 26 moved the jaw .47 of its travel in one frame on fr-s;
+        // 20 cuts that to .40 and stays under a frame of lag.
+        jaw = damp(jaw,openTo,openTo < jaw ? 44 : 20,dt)
       }
       // Rounding is the other axis: a dark spectrum is a rounded /u/, a bright one
       // a spread /i/, and an open /a/ lands in between without either extreme.

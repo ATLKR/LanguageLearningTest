@@ -138,6 +138,41 @@ const tight = await lipHeight(.2,.9), average = await lipHeight(.5,.9)
 const wide = await lipHeight(.9,.9), soft = await lipHeight(.9,.3)
 assert.ok(wide > average*1.3 && average > tight*1.3, `aperture ${tight}/${average}/${wide}`)
 assert.ok(soft < wide*.85, `a quiet phrase stays smaller (${soft} vs ${wide})`)
+// Lips part slower than they meet. The gap left after each frame shrinks by
+// e^-rate, so the ratio between two frames compares the rates without needing
+// the frame time: opening leaves a bigger remainder than closing.
+async function jawSettled(vowel) {
+  let now = 0
+  globalThis.performance = { now:() => now }
+  globalThis.matchMedia = () => ({ matches:false })
+  const settled = await createCamille({clientHeight:480})
+  for (now = 40; now <= 30*40; now += 40) {
+    settled.update({ speaking:true, listening:false, volume:.8, vowel, spread:.5 })
+  }
+  return material.jaw.value
+}
+async function jawStep(from, to) {
+  let now = 0
+  globalThis.performance = { now:() => now }
+  globalThis.matchMedia = () => ({ matches:false })
+  const stepping = await createCamille({clientHeight:480})
+  for (now = 40; now <= 25*40; now += 40) {
+    stepping.update({ speaking:true, listening:false, volume:.8, vowel:from, spread:.5 })
+  }
+  const gaps = []
+  for (let i = 0; i < 3; i++) {
+    now += 40
+    stepping.update({ speaking:true, listening:false, volume:.8, vowel:to, spread:.5 })
+    gaps.push(material.jaw.value)
+  }
+  return gaps
+}
+const apart = await jawSettled(.95), shut = await jawSettled(.15)
+const openGaps = await jawStep(.15,.95), shutGaps = await jawStep(.95,.15)
+const openRemainder = (apart - openGaps[2]) / (apart - openGaps[0])
+const shutRemainder = (shutGaps[2] - shut) / (shutGaps[0] - shut)
+assert.ok(openRemainder > shutRemainder*1.4,
+  `lips meet faster than they part (${shutRemainder.toFixed(2)} vs ${openRemainder.toFixed(2)})`)
 assert.deepEqual(await pose(cue('surprised'), true), await pose({}, true))
 assert.ok((await pose(cue('smile')))[4] > rest[4])
 // A neutral CUDA packet still permits expression at the corners of the lips.
