@@ -410,14 +410,16 @@ export async function createCamille(canvas) {
       position.needsUpdate = true
       mouth.visible = jaw>.002
       if (mouth.visible) {
-        // When the lips hide the incisors, look past them to the tongue.
-        const visible = (1-rounded)**2
+        // A barely open jaw shows the incisors as a bright band through the seam,
+        // so bring the cavity in only once the lips have really parted.
+        const fade = smoothstep(jaw,.05,.16)
+        const visible = (1-rounded)**2*fade
         for (let i=0;i<inner.count;i++) {
           const x = (i%17-8)*12, row = Math.floor(i/17)
           const z = -9-.006*x*x-(row>3 ? 22 : 0)
           // Rounded lips shade the recess, leaving light on the tongue tip.
           const light = 1-gasp*(.62+.23*smoothstep(-z,12,50)-.38*smoothstep(row,4,7))
-          shade.setXY(i,light*visible,light*(1-visible)*(.22+.28*smoothstep(row,1,6)))
+          shade.setXY(i,light*visible,light*(1-visible)*(.22+.28*smoothstep(row,1,6))*fade)
           // Extend the backing behind raised corners without moving the teeth.
           const y = 775-.08*x-jaw*11+(row-1)*10-Math.max(0,row-3)*(1-jaw)*4-(row===0 ? 22 : 0)
           pose(inner,i,(x-6)*(1-z/distance),(height/2-y)*(1-z/distance),z,1)

@@ -266,6 +266,12 @@ for (let ms=400;ms<=600;ms+=40) {
   previous = visibility
 }
 assert.ok(previous<.01)
+// A barely parted jaw must not flash the incisors through the lip seam.
+const teeth = () => { let peak = 0; for (let i=0;i<shade.count;i++) peak = Math.max(peak, shade.getX(i)); return peak }
+await pose({speaking:true,pose:packet(.06,0)})
+assert.ok(teeth() < .25)
+await pose({speaking:true,pose:packet(.3,0)})
+assert.ok(teeth() > .9)
 await pose(transition,false,640)
 assert.equal(mouthVisible,false)
 assert.equal(material.rounded.value,0)
