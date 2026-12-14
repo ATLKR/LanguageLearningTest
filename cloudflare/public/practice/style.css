@@ -99,6 +99,9 @@ main:has(#practice:not([hidden])) #clock { display: flex }
   border-radius: 20px; padding: 5px 11px;
   color: var(--teal); background: #e4eee6;
   font-size: .82rem; font-weight: 600;
+  /* Space-between would float it in the middle of the header; it belongs to the
+     lesson, so it sits with the wordmark and the clock keeps the far edge. */
+  margin-right: auto;
 }
 #screen::after {
   content: ""; position: absolute; inset: 70% 0 0; pointer-events: none;
