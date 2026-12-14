@@ -530,6 +530,7 @@ function micPacket(s, data) {
   }
   const speech = s.input > Math.max(.022, s.noise * 3, s.output * .3)
   if (speech) s.voiceAt = performance.now()
+  if (speech) s.nudges = 0
   if (!speech && !s.sources.size) s.noise += .04 * (s.input - s.noise)
   const overlap = s.sources.size || s.turn
   s.voiced = speech ? s.voiced + 1 : 0
@@ -762,6 +763,13 @@ function animate() {
 
 function draw(s, recovered) {
   const speaking = !!s?.sources.size
+  // A stalled learner hears one short invitation instead of dead air.
+  const quiet = performance.now() - Math.max(s?.voiceAt ?? 0, s?.lastTurnAt ?? 0, s?.started ?? 0)
+  if (s && !s.check && s.rate && !s.muted && !s.thinking && !speaking && (s.nudges ?? 0) < 2 && quiet > 25000) {
+    s.nudges = (s.nudges ?? 0) + 1
+    s.lastTurnAt = performance.now()
+    send(s, 'nudge')
+  }
   let volume = 0, vowel = .4
   if (speaking) {
     s.meter.getFloatTimeDomainData(s.pcm)
@@ -1025,6 +1033,7 @@ function receive(s, msg) {
       s.nextUser = s.nextTutor = !!$('tutor').textContent
       s.pendingCue = null
       s.skipTurn = s.turn = false
+      s.lastTurnAt = performance.now()
       controls(s)
       finishCheck(s)
       break

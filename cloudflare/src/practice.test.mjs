@@ -87,6 +87,9 @@ assert.equal(ws.url.searchParams.get("continuous"), "1");
 ws.emit("ready", {rate:24000, gpu:true});
 assert.equal(permissions, 0);
 assert.deepEqual(ws.sent, []);
+// A fresh session is not idle; the invitation must wait for a real silence.
+frame();
+assert.ok(!ws.sent.includes("nudge"));
 await ui.talk.onclick();
 assert.equal(permissions, 1);
 assert.deepEqual(ws.sent, ["start"]);

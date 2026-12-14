@@ -493,3 +493,21 @@ test("a silent Live session is asked once more before the reply drops to caption
   assert.equal(reads().length, 2)
   assert.ok(client.sent.some(m => m.failedTurn))
 })
+
+test("a silence invitation asks Astra without audio and never ends the lesson", async t => {
+  const { client, turns, finish } = await connect(t, undefined, "openai", true)
+  // The harness leaves one pre-roll packet, which means the learner is mid-turn.
+  client.push({ type: "end" })
+  client.push({ type: "start" })
+  client.push({ type: "nudge" })
+  await tick()
+  assert.equal(turns.length, 1)
+  assert.ok(!turns[0].input.at(-1).content.some(part => part.type === "input_audio"))
+  assert.equal(finish.mock.callCount(), 0)
+  // Outside listening an invitation is ignored, not reported as an unsupported request.
+  client.push({ type: "end" })
+  client.push({ type: "nudge" })
+  await tick()
+  assert.equal(turns.length, 1)
+  assert.equal(finish.mock.callCount(), 0)
+})

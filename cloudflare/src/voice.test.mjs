@@ -694,6 +694,47 @@ test("Astra uses recent camera frames and text history, while muting and camera 
   voice.close();
 });
 
+test("a quiet learner gets a text-only invitation that still reads aloud", async t => {
+  const { incoming, emit, events, requests, sent } = service(t);
+  const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
+  incoming({ type: "session.started" });
+  assert.equal(await voice.nudge(), true);
+  assert.equal(requests.length, 1);
+  const content = requests[0].input.at(-1).content;
+  assert.deepEqual(content.map(c => c.type), ["input_text", "input_text"]);
+  assert.match(content[1].text, /quiet/);
+  assert.match(sent.at(-1).content, /<say>Très bien !<\/say>/);
+  assert.equal(events.filter(e => e.type === "caption").length, 0);
+  assert.deepEqual(requests[0].input.filter(m => m.role === "assistant"), []);
+  voice.close();
+});
+
+test("a nudge never runs during a turn, inside a readout or without GPT-Live", async t => {
+  const { incoming, emit, events, requests } = service(t);
+  const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
+  incoming({ type: "session.started" });
+  voice.start();
+  voice.speech();
+  voice.audio(new Uint8Array(6400).fill(9).buffer);
+  const pending = voice.pause();
+  assert.equal(await voice.nudge(), false);
+  await pending;
+  assert.equal(requests.length, 1);
+  incoming({ type: "session.output_audio.delta", delta: btoa("ÿ".repeat(800)) });
+  assert.equal(await voice.nudge(), false);
+  assert.equal(requests.length, 1);
+  voice.close();
+});
+
+test("Gemini never receives a nudge it cannot answer", async t => {
+  const { incoming, emit, requests } = service(t);
+  const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true);
+  incoming({ setupComplete: {} });
+  assert.equal(await voice.nudge(), false);
+  assert.equal(requests.length, 0);
+  voice.close();
+});
+
 test("an extended utterance retains its ending and unmuting preserves the delayed speech fallback", async t => {
   const { incoming, emit, events, requests } = service(t);
   const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);

@@ -31,7 +31,7 @@ export class AstraError extends Error {
   constructor(message, retryable = false) { super(message); this.retryable = retryable }
 }
 
-export async function understand({ key, instructions, history, audio, frames, mode, signal }) {
+export async function understand({ key, instructions, history, audio, frames, mode, signal, note }) {
   // Reuse the stable prompt and recent transcript boundaries. Each raw media clip is used once.
   const breakpoint = { mode: "explicit" };
   const request = {
@@ -50,7 +50,10 @@ export async function understand({ key, instructions, history, audio, frames, mo
         : { role, content }),
       { role: "user", content: [
         { type: "input_text", text: "Current mode: " + mode },
-        { type: "input_audio", audio_url: "data:audio/pcm;base64," + audio, format: { type: "audio/pcm", sample_rate: 16000 } },
+        // A silent learner sends no clip at all; the note stands in for the turn.
+        ...(audio
+          ? [{ type: "input_audio", audio_url: "data:audio/pcm;base64," + audio, format: { type: "audio/pcm", sample_rate: 16000 } }]
+          : [{ type: "input_text", text: note || "The learner said nothing." }]),
         // Keep the sequence and its pauses, including a return to an earlier image.
         ...frames.map((jpeg, i) => jpeg === frames[i - 1]
           ? { type: "input_text", text: "Camera frame unchanged." }

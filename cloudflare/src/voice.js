@@ -97,49 +97,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
         result = await ask();
       }
       if (closed || request !== current) return;
-      setMode(result.mode);
-      caption("user", result.transcript);
-      emit({ type: "sources", links: result.links });
-      if (result.transcript) history.push({ role: "user", content: result.transcript }, { role: "assistant", content: result.speech });
-      if (history.length > 20) history.splice(0, 4);
-      const pace = mode === "calm" ? "slowly" : mode === "immersion" ? "at native speed" : "clearly";
-      const content = "Read exactly " + pace + ": <say>" + result.speech + "</say>";
-      // A byte ceiling is conservative across languages for Live's 500-token instruction limit.
-      if (new TextEncoder().encode(content).length > 500) {
-        if (result.cue) emit(result.cue);
-        caption("tutor", result.speech);
-        emit({ type: "status", failedTurn: true, message: "긴 답변은 자막으로 확인하세요." });
-        return emit({ type: "end" });
-      }
-      // React once to the completed learner turn. Keep gestures synchronized to speech.
-      if (result.cue?.gesture === "none" && reactions.includes(result.cue.expression) && result.transcript.trim()) {
-        emit(result.cue);
-      } else pendingCue = result.cue;
-      const read = () => {
-        reading = {
-          pausedAt, sentAt: Date.now(), bytes: 0, chars: 0, pending: [],
-          anotherPhrase: /[.!?…。！？]\s+\S/u.test(result.speech),
-        };
-        send({ type: "session.instructions.append", delegation_id: null, content });
-      };
-      // A silent Live session gets one more request before the reply falls back to captions.
-      const watchReading = retried => {
-        waiting = setTimeout(() => {
-          if (!reading || closed) return;
-          if (!retried) {
-            // Nothing was voiced, so the phone keeps the turn and only the read is repeated.
-            reading = voiced = false;
-            send({ type: "session.instructions.append", delegation_id: null, content: "Stop speaking now. Wait for the next read request." });
-            read();
-            return watchReading(true);
-          }
-          interrupt();
-          caption("tutor", result.speech);
-          emit({ type: "status", failedTurn: true, message: "음성 재생이 지연돼 답변을 자막으로 표시했어요." });
-        }, 6000);
-      };
-      read();
-      watchReading(false);
+      deliver(result, current, pausedAt, true);
     } catch (error) {
       if (closed || request !== current) return;
       const message = current.signal.aborted ? "Astra 응답 시간이 초과됐어요." :
@@ -154,6 +112,90 @@ export async function openVoice(env, provider, emit, continuous = false, attache
         if (!closed && !reading) emit({ type: "thinking", active: false });
       }
     }
+  }
+
+  // A quiet learner gets an invitation, not dead air. Only a real silence asks.
+  async function nudge() {
+    if (!gpt || !ready || closed || reading || request || recording || queued) return false;
+    if (samples.length) return false;
+    const pausedAt = Date.now();
+    const current = request = new AbortController();
+    const deadline = setTimeout(() => current.abort(), 30000);
+    emit({ type: "thinking", active: true });
+    try {
+      const recent = frames.filter(f => Date.now() - f.at < 5000).map(f => f.data);
+      const result = await understand({ key, instructions: teacher, frames: recent, mode, history,
+        signal: current.signal, note: "The learner has been quiet. Invite them to keep going in one short sentence." });
+      if (closed || request !== current) return false;
+      deliver(result, current, pausedAt, false);
+      return true;
+    } catch (error) {
+      if (closed || request !== current) return false;
+      const message = current.signal.aborted ? "Astra 응답 시간이 초과됐어요." :
+        error instanceof AstraError ? error.message : "Astra 응답을 받지 못했어요.";
+      emit({ type: "status", failedTurn: true, message });
+      emit({ type: "end" });
+      return false;
+    } finally {
+      clearTimeout(deadline);
+      if (request === current) {
+        request = null;
+        if (!closed && !reading) emit({ type: "thinking", active: false });
+      }
+    }
+  }
+
+  function deliver(result, current, pausedAt, learner) {
+    setMode(result.mode);
+    if (learner) caption("user", result.transcript);
+    emit({ type: "sources", links: result.links });
+    if (learner && result.transcript) {
+      history.push({ role: "user", content: result.transcript }, { role: "assistant", content: result.speech });
+    } else if (!learner) history.push({ role: "assistant", content: result.speech });
+    if (history.length > 20) history.splice(0, 4);
+    // Nothing to read is not a failure: skip the request instead of a silent readout.
+    if (!result.speech) {
+      if (result.cue) emit(result.cue);
+      return emit({ type: "end" });
+    }
+    const pace = mode === "calm" ? "slowly" : mode === "immersion" ? "at native speed" : "clearly";
+    const content = "Read exactly " + pace + ": <say>" + result.speech + "</say>";
+    // A byte ceiling is conservative across languages for Live's 500-token instruction limit.
+    if (new TextEncoder().encode(content).length > 500) {
+      if (result.cue) emit(result.cue);
+      caption("tutor", result.speech);
+      emit({ type: "status", failedTurn: true, message: "긴 답변은 자막으로 확인하세요." });
+      return emit({ type: "end" });
+    }
+    // React once to the completed learner turn. Keep gestures synchronized to speech.
+    if (result.cue?.gesture === "none" && reactions.includes(result.cue.expression) && result.transcript?.trim()) {
+      emit(result.cue);
+    } else pendingCue = result.cue;
+    const read = () => {
+      reading = {
+        pausedAt, sentAt: Date.now(), bytes: 0, chars: 0, pending: [],
+        anotherPhrase: /[.!?…。！？]\s+\S/u.test(result.speech),
+      };
+      send({ type: "session.instructions.append", delegation_id: null, content });
+    };
+    // A silent Live session gets one more request before the reply falls back to captions.
+    const watchReading = retried => {
+      waiting = setTimeout(() => {
+        if (!reading || closed) return;
+        if (!retried) {
+          // Nothing was voiced, so the phone keeps the turn and only the read is repeated.
+          reading = voiced = false;
+          send({ type: "session.instructions.append", delegation_id: null, content: "Stop speaking now. Wait for the next read request." });
+          read();
+          return watchReading(true);
+        }
+        interrupt();
+        caption("tutor", result.speech);
+        emit({ type: "status", failedTurn: true, message: "음성 재생이 지연돼 답변을 자막으로 표시했어요." });
+      }, 6000);
+    };
+    read();
+    watchReading(false);
   }
 
   function close() {
@@ -542,7 +584,7 @@ Speak only your reply to the learner in the language they request. For example, 
       frames.push({ at, data });
       if (frames.length > 4) frames.shift();
     },
-    speech, pause, interrupt,
+    speech, pause, nudge, interrupt,
     start() {
       if (!ready || closed || talking) return;
       talking = true;
