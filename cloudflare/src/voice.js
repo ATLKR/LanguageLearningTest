@@ -7,6 +7,13 @@ const GEMINI = "https://generativelanguage.googleapis.com/ws/google.ai.generativ
 const SILENCE = btoa("\0".repeat(2560)); // 80 ms, mono PCM16 at 16 kHz
 const QUIET_BYTES = 1200 * 32; // 1.2 seconds at 16 kHz PCM16
 
+// The phone counts the quiet packets that ended the recording. Astra processes and
+// bills the whole clip, so drop all but the last two of them.
+function trim(audio, silence) {
+  const tail = Math.max(0, (Number.isSafeInteger(silence) ? silence : 0) - 2) * 1280;
+  return tail && tail < audio.length ? audio.slice(0, audio.length - tail) : audio;
+}
+
 // The browser sends paced 16 kHz PCM. Only Astra sees learner media on the OpenAI path.
 export async function openVoice(env, provider, emit, continuous = false, attached = () => true) {
   const gpt = provider === "openai";
@@ -68,12 +75,12 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     recording = true;
   }
 
-  async function pause() {
+  async function pause(silence = 0) {
     if (!recording || closed) return;
     recording = false;
     if (!samples.length && !carry) return;
     const pausedAt = Date.now();
-    const audio = analyzed = carry + samples.splice(0).join("");
+    const audio = analyzed = trim(carry + samples.splice(0).join(""), silence);
     carry = "";
     const current = request = new AbortController();
     const deadline = setTimeout(() => current.abort(), 30000);

@@ -173,6 +173,18 @@ test("speech resuming after a pause keeps the cancelled clip for the next analys
   assert.equal(clipBytes(turns[1]), 3200);
 });
 
+test("a pause drops the counted quiet tail before the analysis", async t => {
+  const { client, turns } = await connect(t, null, "openai", true);
+  client.push({ type: "speech" });
+  client.push(new ArrayBuffer(1280));
+  for (let i = 0; i < 9; i++) client.push(new ArrayBuffer(1280));
+  client.push({ type: "pause", silence: 9 });
+  await tick();
+  assert.equal(turns.length, 1);
+  // Nine quiet packets, two kept as the tail. The pre-roll and the first packet stay.
+  assert.equal(clipBytes(turns[0]), 5120);
+});
+
 test("a cut drops the cancelled clip instead of analyzing it later", async t => {
   const { client, turns } = await connect(t, null, "openai", true, never);
   client.push({ type: "speech" });

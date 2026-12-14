@@ -199,7 +199,7 @@ export async function talk(client, env, provider, renderer, finish, continuous =
       }
       if (provider === "openai" && phase === "listening") {
         if (type === "speech") return voice.speech();
-        if (type === "pause") return voice.pause();
+        if (type === "pause") return voice.pause(message.silence);
       }
     }
     if (type === "start" && phase === "idle") {

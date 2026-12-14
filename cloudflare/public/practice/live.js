@@ -556,7 +556,7 @@ function micPacket(s, data) {
     }
     if (s.recording && s.silence >= (s.mode === 'calm' ? 35 : s.mode === 'immersion' ? 16 : 24)) {
       s.recording = false
-      send(s, 'pause')
+      send(s, 'pause', {silence: s.silence})
     }
   }
   const now = s.ctx.currentTime
