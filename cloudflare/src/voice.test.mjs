@@ -798,6 +798,10 @@ test("a Gemini call opens from the remembered turns and records its own", async 
   assert.match(instruction, /Learner: Je m'appelle Joris/);
   assert.match(instruction, /Camille: Enchanté, Joris !/);
   assert.match(instruction, /never greet them as new/);
+  // Remembering is only worth it if the expression comes back early, and the
+  // tutor must not pretend to remember more than the lines it was given.
+  assert.match(instruction, /reuse one expression from them early/);
+  assert.match(instruction, /do not claim to remember anything beyond these lines/);
   assert.deepEqual(voice.history(), seed);
   // One finished turn is kept for the next call.
   incoming({ serverContent: { inputTranscription: { text: "Je voudrais un café" } } });

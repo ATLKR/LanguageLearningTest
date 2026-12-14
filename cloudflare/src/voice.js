@@ -26,7 +26,7 @@ function recap(seed) {
     .slice(-12)
     .map(turn => (turn.role === "user" ? "Learner: " : "Camille: ") + turn.content.replace(/\s+/g, " ").trim());
   return turns.length
-    ? `\n\nEarlier calls with this learner, oldest first. Carry on from them and never greet them as new:\n${turns.join("\n")}`
+    ? `\n\nEarlier calls with this learner, oldest first. Carry on from them and never greet them as new; reuse one expression from them early in the call, and do not claim to remember anything beyond these lines:\n${turns.join("\n")}`
     : "";
 }
 
