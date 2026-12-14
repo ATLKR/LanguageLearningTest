@@ -386,6 +386,42 @@ test("GPT expiry during shutdown or with an error cannot restart billing", async
   assert.deepEqual(events.map(e => e.type), ["ready", "error"]);
 });
 
+test("a dropped GPT socket reconnects and still reads the reply it lost", async t => {
+  const { sent, socket, next, incoming, events, connect, emit } = service(t);
+  const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
+  incoming({ type: "session.started" });
+  voice.start();
+  voice.speech();
+  voice.audio(new Uint8Array(6400).fill(7).buffer);
+  await voice.pause();
+  socket.readyState = 3;
+  socket.dispatchEvent(new Event("close"));
+  await tick();
+  assert.equal(connect.mock.calls.filter(c => c.arguments[0] !== "https://api.openai.com/v1/responses").length, 2);
+  assert.deepEqual(next.sent, [sent[0]]);
+  assert.equal(events.filter(e => e.type === "error").length, 0);
+  next.incoming({ type: "session.started" });
+  assert.equal(events.at(-1).type, "status");
+  t.mock.timers.tick(6000);
+  assert.equal(next.sent.filter(m => m.content?.includes("<say>Très bien !</say>")).length, 1);
+  next.incoming({ type: "session.output_audio.delta", delta: btoa("\xff\x7f".repeat(1600)) });
+  assert.equal(events.filter(e => e.type === "audio").length, 1);
+  voice.close();
+});
+
+test("a first GPT connect that drops still delivers one ready before the retry", async t => {
+  const { socket, next, events, connect, emit } = service(t);
+  const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit);
+  socket.readyState = 3;
+  socket.dispatchEvent(new Event("close"));
+  await tick();
+  assert.equal(connect.mock.callCount(), 2);
+  next.incoming({ type: "session.started" });
+  assert.deepEqual(events.map(e => e.type), ["ready"]);
+  assert.equal(events[0].rate, 16000);
+  voice.close();
+});
+
 test("Gemini controls activity manually and delivers multi-part replies", async t => {
   const { connect, sent, events, incoming, emit } = service(t);
   const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit);

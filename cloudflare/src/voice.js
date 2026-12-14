@@ -374,6 +374,8 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     }
     if (event.type === "error" || event.error) return fail("음성 모델 요청이 거절됐습니다.");
     if ((!ready || queued) && (gpt ? event.type === "session.started" : event.setupComplete)) {
+      // A phone that never saw a first ready still needs one, even after a failed initial connect.
+      const resumed = ready && !!queued;
       ready = true;
       clearTimeout(deadline);
       if (gpt) clock = setInterval(() => {
@@ -382,9 +384,10 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       if (queued) {
         const buffered = queued;
         queued = undefined;
-        if (gpt) emit({ type: "status", message: "GPT 음성을 다시 연결했어요. 최근 대화를 이어갈 수 있어요." });
+        if (gpt && resumed) emit({ type: "status", message: "GPT 음성을 다시 연결했어요. 최근 대화를 이어갈 수 있어요." });
         for (const input of buffered) send(input);
-      } else emit({ type: "ready", rate: gpt ? 16000 : 24000 });
+      }
+      if (!resumed) emit({ type: "ready", rate: gpt ? 16000 : 24000 });
     }
     if (!ready || queued) return;
     if (gpt) {
@@ -505,11 +508,15 @@ Speak only your reply to the learner in the language they request. For example, 
         catch { fail("음성 응답을 읽을 수 없습니다."); }
       });
       ws.addEventListener("error", () => {
-        if (ws === socket) fail("음성 연결에 오류가 발생했습니다.");
+        // GPT-Live keeps no conversation state, so a transport error costs one reconnect, not the lesson.
+        if (ws !== socket) return;
+        if (gpt && !closed) return renew();
+        fail("음성 연결에 오류가 발생했습니다.");
       });
       ws.addEventListener("close", () => {
         if (ws !== socket) return;
         clearTimeout(drain);
+        if (gpt && !closed) return renew();
         fail(goAway ? "Gemini 대화를 이어갈 수 없어요." : "음성 연결이 끊겼습니다.");
       });
       if (!queued) deadline = setTimeout(() => fail("음성 모델 준비 시간이 초과됐습니다."), 15000);
