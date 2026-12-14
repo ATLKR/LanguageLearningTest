@@ -1346,9 +1346,10 @@ assert.ok(spread.bright > open.bright && open.bright > rounded.bright);
 
 // A finished lesson leaves one short line for the next visit.
 const recapText = vm.runInContext("recapText", browser);
-assert.equal(recapText({ ms: 252000, turns: 12, line: "Ah, la Bretagne !" }),
-  "지난 수업 · 4분 12초 · 12번 주고받음\nCamille: « Ah, la Bretagne ! »");
+assert.equal(recapText({ ms: 252000, turns: 12, line: "Ah, la Bretagne !", level: "b1" }),
+  "지난 수업 · B1 · 4분 12초 · 12번 주고받음\nCamille: « Ah, la Bretagne ! »");
 assert.equal(recapText({ ms: 41000 }), "지난 수업 · 41초");
+assert.equal(recapText({ ms: 41000, level: "zz" }), "지난 수업 · 41초");
 const saveRecap = vm.runInContext("saveRecap", browser);
 disk.delete("camille.recap");
 saveRecap({ at: 1, ms: 41000, turns: 3, line: "Bonjour !" });

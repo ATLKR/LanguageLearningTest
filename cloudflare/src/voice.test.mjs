@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { openVoice } from "./voice.js";
 import { levelNote } from "./teacher.js";
+import { describeStatus } from "./voice.js";
 
 function endpoint() {
   const sent = [];
@@ -756,6 +757,17 @@ test("a Gemini invitation is a short text turn, never one on top of a reply", as
   assert.match(sent.at(-1).clientContent.turns[0].parts[0].text, /^The learner has been quiet\./);
   assert.equal(requests.length, 0);
   voice.close();
+});
+
+test("a refused connection explains itself instead of printing a status code", async t => {
+  const { connect, events } = service(t);
+  connect.mock.mockImplementation(async () => ({ status: 429, webSocket: null }));
+  const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", event => events.push(event), true);
+  assert.equal(voice, null);
+  assert.match(events.at(-1).message, /사용량 한도/);
+  assert.match(describeStatus(403), /키 권한/);
+  assert.match(describeStatus(503), /서버가 잠시/);
+  assert.match(describeStatus(418), /HTTP 418/);
 });
 
 test("a chosen level reaches the instructions, an unknown one changes nothing", async t => {

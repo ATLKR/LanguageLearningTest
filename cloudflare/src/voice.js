@@ -6,6 +6,15 @@ import { tools, handleTools } from "./gemini.js";
 const GEMINI = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const SILENCE = btoa("\0".repeat(2560)); // 80 ms, mono PCM16 at 16 kHz
 const QUIET_BYTES = 1200 * 32; // 1.2 seconds at 16 kHz PCM16
+// A raw HTTP code tells the learner nothing to act on.
+export function describeStatus(status) {
+  if (status === 401 || status === 403) return "음성 모델 키 권한이 거부됐어요. 소유자에게 키 설정을 확인해 달라고 알려 주세요.";
+  if (status === 429) return "음성 모델 사용량 한도에 걸렸어요. 잠시 뒤 다시 시도해 주세요.";
+  if (status === 404) return "음성 모델 주소를 찾지 못했어요. 설정의 모델 이름을 확인해 주세요.";
+  if (status >= 500) return "음성 모델 서버가 잠시 응답하지 않아요. 잠시 뒤 다시 시도해 주세요.";
+  return `음성 연결에 실패했어요 (HTTP ${status}).`;
+}
+
 const GREETING = "The lesson just opened. Greet the learner in one short French sentence and invite them to answer.";
 const INVITATION = "The learner has been quiet. Invite them to keep going in one short sentence.";
 
@@ -574,7 +583,7 @@ Speak only your reply to the learner in the language they request. For example, 
   async function connect(resume) {
     try {
       const res = await upgrade(url.href, auth, 12000);
-      if (res.status !== 101 || !res.webSocket) return fail(`음성 연결 실패 (HTTP ${res.status})`);
+      if (res.status !== 101 || !res.webSocket) return fail(describeStatus(res.status));
       const ws = res.webSocket;
       ws.binaryType = "arraybuffer";
       ws.accept();

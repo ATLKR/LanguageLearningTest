@@ -55,9 +55,11 @@ if (window.WebGLRenderingContext) {
 }
 
 // A finished lesson leaves one short line behind, so the next visit starts from it.
-function recapText({ ms = 0, turns = 0, line = '' } = {}) {
+function recapText({ ms = 0, turns = 0, line = '', level: at } = {}) {
+  const names = { a1:'A1–A2', b1:'B1', b2:'B2–C1' }
   const minutes = Math.floor(ms / 60000), seconds = Math.round(ms / 1000) % 60
-  return '지난 수업 · ' + (minutes ? minutes + '분 ' + seconds + '초' : seconds + '초') +
+  return '지난 수업 · ' + (names[at] ? names[at] + ' · ' : '') +
+    (minutes ? minutes + '분 ' + seconds + '초' : seconds + '초') +
     (turns ? ' · ' + turns + '번 주고받음' : '') + (line ? '\nCamille: « ' + line + ' »' : '')
 }
 
@@ -304,7 +306,7 @@ function stop(message, replaced = false) {
   clearTimeout(s.retry)
   parked = null
   if (!s.check && s.started) {
-    saveRecap({ at: Date.now(), ms: performance.now() - s.started, turns: s.turns || 0,
+    saveRecap({ at: Date.now(), ms: performance.now() - s.started, turns: s.turns || 0, level: level(),
       line: ($('tutor').textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140) })
   }
   const offline = s.ws?.readyState !== WebSocket.OPEN
