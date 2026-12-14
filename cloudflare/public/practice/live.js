@@ -1,5 +1,9 @@
 const $ = id => document.getElementById(id)
 const status = text => { $('status').textContent = text }
+// A learner who switches windows keeps the call running; the tab strip is the
+// only place that says so.
+const TAB = document.title
+const tab = text => { document.title = text || TAB }
 const choice = () => document.querySelector('input[name=model]:checked')
 let active, parked, scene, preview, speed = 1, gpuReady = false
 const roomKey = 'camille.room', recapKey = 'camille.recap', levelKey = 'camille.level'
@@ -549,6 +553,7 @@ function stop(message, replaced = false) {
   $('sources').textContent = ''
   $('practice').hidden = true
   $('setup').hidden = $('privacy').hidden = false
+  tab('')
   $('balance').checked = false
   update()
   clock(0)
@@ -567,6 +572,7 @@ function detach(retry = false) {
   parked = {provider, room, silent, started, mode, said: s.said, phrases: s.phrases, attempts: retry ? s.attempts : 0, since: s.since}
   disconnect(s, 'detach')
   $('avatarStatus').hidden = true
+  tab('Camille · 다시 연결 중')
   if (!retry || document.hidden) return
   if (s.attempts < 3) {
     status('연결이 끊겨 같은 수업에 다시 연결하고 있어요.')
@@ -1344,6 +1350,7 @@ function receive(s, msg) {
       if (s.gpu) $('avatarStatus').textContent = 'Camille · GPU 립싱크 연결됨'
       s.notice = false
       if (s.check) return runCheck(s)
+      tab('Camille · 수업 중')
       audioReady(s)
       break
     }

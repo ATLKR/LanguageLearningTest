@@ -65,6 +65,7 @@ const browser = vm.createContext({
       return radios.find(radio => radio.value === value)
     },
     querySelectorAll:sel => sel.includes('level') ? radios : [provider],
+    title: "Camille · 프랑스어 화상 수업",
     addEventListener:(type, fn) => { events[type] = fn; } },
   window:{addEventListener:(type, fn) => { events[type] = fn; }, scrollY:65, scrollTo(x,y){ this.scrollY = y; }},
   ResizeObserver:class { constructor(fn){ this.observe = el => { el.resize = fn; }; } },
@@ -1611,3 +1612,23 @@ disk.set("camille.recap", JSON.stringify([{ at: Date.now() - 60000, ms: 60000, t
 showRecap();
 assert.equal(ui.recap.hidden, false);
 assert.match(ui.recap.textContent, /^지난 수업 · 1분 · 2번 주고받음$/);
+
+// The tab strip is the only thing a learner sees after switching windows, so it
+// says what the call is doing.
+assert.equal(browser.document.title, "Camille · 프랑스어 화상 수업");
+ui.gpu.checked = ui.balance.checked = ui.startMuted.checked = true;
+ui.setup.onchange();
+await ui.begin.onclick();
+assert.equal(ui.practice.hidden, false);
+ws.emit("ready",{gpu:true,rate:24000});
+assert.equal(browser.document.title, "Camille · 수업 중");
+visible(false);
+events.pagehide();
+assert.equal(browser.document.title, "Camille · 다시 연결 중");
+visible(true);
+events.pageshow();
+await new Promise(resolve => setImmediate(resolve));
+ws.emit("ready",{gpu:true,rate:24000});
+assert.equal(browser.document.title, "Camille · 수업 중");
+ui.finish.onclick();
+assert.equal(browser.document.title, "Camille · 프랑스어 화상 수업");
