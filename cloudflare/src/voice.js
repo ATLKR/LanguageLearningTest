@@ -9,6 +9,18 @@ const QUIET_BYTES = 1200 * 32; // 1.2 seconds at 16 kHz PCM16
 const GREETING = "The lesson just opened. Greet the learner in one short French sentence and invite them to answer.";
 const INVITATION = "The learner has been quiet. Invite them to keep going in one short sentence.";
 
+// Gemini keeps its own memory: the seed becomes a short recap in the system
+// instruction, and each completed turn is appended for the next call.
+function recap(seed) {
+  const turns = (Array.isArray(seed) ? seed : [])
+    .filter(turn => turn && typeof turn.content === "string" && turn.content.trim())
+    .slice(-12)
+    .map(turn => (turn.role === "user" ? "Learner: " : "Camille: ") + turn.content.replace(/\s+/g, " ").trim());
+  return turns.length
+    ? `\n\nEarlier calls with this learner, oldest first. Carry on from them and never greet them as new:\n${turns.join("\n")}`
+    : "";
+}
+
 // The phone counts the quiet packets that ended the recording. Astra processes and
 // bills the whole clip, so drop all but the last two of them.
 function trim(audio, silence) {
@@ -24,7 +36,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   let ready = false, talking = false, closed = false;
   let voiced = false, quietBytes = 0, pendingCue;
   let interrupted;
-  let gemini, prefix = "";
+  let gemini, prefix = "", heard = "", said = "";
   let handle, goAway = false, queued, lastRenewal = -Infinity;
   let camera = false, lastFrame = -Infinity, mode = "conversation";
   const frames = [], history = [...(Array.isArray(seed) ? seed : [])], samples = [];
@@ -297,6 +309,15 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     };
   }
 
+  // Keep the finished exchange, so the next call can continue the thread.
+  function remember(withReply = true) {
+    const user = heard.replace(/\s+/g, " ").trim(), tutor = said.replace(/\s+/g, " ").trim();
+    if (user) history.push({ role: "user", content: user });
+    if (tutor && withReply) history.push({ role: "assistant", content: tutor });
+    if (history.length > 20) history.splice(0, 4);
+    heard = said = "";
+  }
+
   function finishGemini(canceled) {
     if (!gemini) return;
     const { started, generated, ...counts } = gemini;
@@ -471,15 +492,18 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       // Acknowledge blocking calls even when their cues, mode changes and sources are obsolete.
       handleTools(event, send, interrupted ? () => {} : emit, setMode);
       if (!content || closed) return;
+      if (typeof content.inputTranscription?.text === "string") heard += content.inputTranscription.text;
       caption("user", content.inputTranscription?.text);
       if (interrupted) {
         if (content.turnComplete) {
+          remember(false);
           if (interrupted === "phone") emit({ type: "end" });
           interrupted = undefined;
         }
         return;
       }
       const { text, endOffset } = content.outputTranscription ?? {};
+      if (typeof text === "string") said += text;
       if (attached() && typeof text === "string" && text) {
         const m = geminiStats();
         m.firstCaptionMs ??= Date.now() - m.started;
@@ -512,6 +536,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       if (content.turnComplete) {
         finishGemini(false);
         clearTimeout(waiting);
+        remember();
         emit({ type: "end" });
       }
     }
@@ -533,7 +558,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       },
       systemInstruction: { parts: [{ text: teacher + `
 Before speaking, silently call set_mode if your mode changes. Silently call show_cue once for a requested or useful gesture or expression, otherwise skip it. These actions happen on screen. Never narrate your plans or how you perform these actions.
-Speak only your reply to the learner in the language they request. For example, if asked in Korean to wave and say goodbye in French, call show_cue for a wave, then say only “Au revoir !” Camera frames alone never start a conversation.` }] },
+Speak only your reply to the learner in the language they request. For example, if asked in Korean to wave and say goodbye in French, call show_cue for a wave, then say only “Au revoir !” Camera frames alone never start a conversation.` + recap(seed) }] },
       tools,
       contextWindowCompression: { slidingWindow: {} },
       sessionResumption: {},

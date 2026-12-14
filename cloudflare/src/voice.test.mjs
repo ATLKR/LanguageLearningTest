@@ -757,6 +757,31 @@ test("a Gemini invitation is a short text turn, never one on top of a reply", as
   voice.close();
 });
 
+test("a Gemini call opens from the remembered turns and records its own", async t => {
+  const { incoming, emit, sent } = service(t);
+  const seed = [{ role: "user", content: "Je m'appelle Joris" }, { role: "assistant", content: "Enchanté, Joris !" }];
+  const voice = await openVoice({ GEMINI_API_KEY: "example" }, "gemini", emit, true, () => true, seed);
+  incoming({ setupComplete: {} });
+  const instruction = sent[0].setup.systemInstruction.parts[0].text;
+  assert.match(instruction, /Learner: Je m'appelle Joris/);
+  assert.match(instruction, /Camille: Enchanté, Joris !/);
+  assert.match(instruction, /never greet them as new/);
+  assert.deepEqual(voice.history(), seed);
+  // One finished turn is kept for the next call.
+  incoming({ serverContent: { inputTranscription: { text: "Je voudrais un café" } } });
+  incoming({ serverContent: { outputTranscription: { text: "Très bien, un café alors." }, turnComplete: true } });
+  assert.deepEqual(voice.history().slice(-2), [
+    { role: "user", content: "Je voudrais un café" },
+    { role: "assistant", content: "Très bien, un café alors." },
+  ]);
+  // A canceled reply keeps only what the learner actually said.
+  incoming({ serverContent: { inputTranscription: { text: "Et un croissant" } } });
+  incoming({ serverContent: { interrupted: true } });
+  incoming({ serverContent: { turnComplete: true } });
+  assert.deepEqual(voice.history().at(-1), { role: "user", content: "Et un croissant" });
+  voice.close();
+});
+
 test("an extended utterance retains its ending and unmuting preserves the delayed speech fallback", async t => {
   const { incoming, emit, events, requests } = service(t);
   const voice = await openVoice({ OPENAI_API_KEY: "example" }, "openai", emit, true);
