@@ -57,6 +57,25 @@ for (const gap of [blink[5], face.getY(386)-face.getY(374)]) {
   assert.ok(gap>0 && gap<9)
 }
 assert.equal((await pose({}, true, 2480))[5], (await pose({}, true))[5])
+// A wide gaze shift can carry its own blink. It never moves the standing
+// schedule, so the 2.4 s contact above still lands where it did.
+async function blinkTimes(until) {
+  let now = 0
+  globalThis.performance = { now:() => now }
+  globalThis.matchMedia = () => ({ matches:false })
+  const watching = await createCamille({clientHeight:480})
+  const times = []
+  let open = true
+  for (now = 40; now <= until; now += 40) {
+    watching.update({ volume:0, vowel:.4, listening:true })
+    if (material.blink.value > .02) { if (open) times.push(now/1000); open = false }
+    else open = true
+  }
+  return times
+}
+const blinks = await blinkTimes(4000)
+assert.ok(blinks[0] < 2, `a gaze shift blinks first (${blinks})`)
+assert.ok(blinks.some(at => at > 2.3 && at < 2.6), `the 2.4 s schedule still holds (${blinks})`)
 // Eyes are never still, but they do not jitter either: a hashed saccade lands
 // every second or so and the gaze holds between. Vertex 385 is the right pupil.
 async function eyeWalk() {

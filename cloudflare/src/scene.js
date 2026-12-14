@@ -235,7 +235,7 @@ export async function createCamille(canvas) {
   const opposite = new THREE.Vector3(), midpoint = new THREE.Vector3()
   const rest = new THREE.Vector3(), target = rest.clone(), follow = rest.clone(), posture = rest.clone()
   let shiftAt = 0, phrase = 0, neck = 0
-  let last = 0, nextBlink = 2.4, nodAt = -4, voiced = 0, lastVoice = -4
+  let last = 0, nextBlink = 2.4, blinkAt = -4, nodAt = -4, voiced = 0, lastVoice = -4
   let focus = 0, glance = 0, thinkingAt, nodSize = 0
   let saccade = 0, saccadeTo = 0, saccadeAt = .8
   let smile = 0, surprise = 0, curious = 0, sympathy = 0
@@ -318,8 +318,13 @@ export async function createCamille(canvas) {
       focus = damp(focus,hearing ? engaged : resumed ? 1 : returning,hearing ? 7 : 4,dt)
       const elapsed = t-nextBlink, blinkTime = aside ? .26 : .19
       // Fast close, brief contact and a slower reopening.
-      const blink = uniforms.blink.value = reduced.matches ? 0 :
-        smoothstep(elapsed,0,blinkTime*.39) * (1-smoothstep(elapsed,blinkTime*.5,blinkTime))
+      const regular = smoothstep(elapsed,0,blinkTime*.39) * (1-smoothstep(elapsed,blinkTime*.5,blinkTime))
+      // A quarter of the gaze shifts come with their own blink, the way eyes
+      // reset. It never moves the standing schedule, so the pacing holds.
+      const swept = t-blinkAt
+      const sweptBlink = swept>0 && swept<blinkTime
+        ? smoothstep(swept,0,blinkTime*.39) * (1-smoothstep(swept,blinkTime*.5,blinkTime)) : 0
+      const blink = uniforms.blink.value = reduced.matches ? 0 : Math.max(regular,sweptBlink)
       if (elapsed > blinkTime) nextBlink = t+2.7+Math.random()*3.7
       // A light acknowledgment within a long phrase, a fuller one at a pause.
       if (!listening || speaking || reduced.matches || t-lastVoice > 1) voiced = 0
@@ -368,6 +373,8 @@ export async function createCamille(canvas) {
       // mouth is busy so the gaze stays on the learner.
       if (t>=saccadeAt) {
         saccadeTo = (wobble(saccadeAt)-.5)*(speaking ? .16 : .3)
+        // A wide shift away from the last one sometimes carries a blink.
+        if (Math.abs(saccadeTo) > .04 && t-blinkAt > 1.4 && wobble(saccadeAt+1.7) < .4) blinkAt = t
         saccadeAt += .8+1.6*wobble(saccadeAt+3.7)
       }
       saccade = damp(saccade,saccadeTo,34,dt)
