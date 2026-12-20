@@ -636,3 +636,115 @@ assert.deepEqual(wrist,fixed)
   assert.ok(centerBottomY <= 815, `center bottom stays on tongue (${centerBottomY.toFixed(1)})`)
   assert.ok(sideBottomY < centerBottomY - 12, `lateral bottom stays off lower lip (${sideBottomY.toFixed(1)} vs ${centerBottomY.toFixed(1)})`)
 }
+
+// Goal 5: Neck and head kinematics stay anchored across pitch/yaw/roll, listening
+// tilts, and simultaneous speaking (jaw + emphasis + posture + head motion) without
+// floating-neck overshoot, shoulder seesaw, or folded neck/hair-halo triangles.
+{
+  const proj2d = () => {
+    const out = new Array(face.count)
+    for (let i = 0; i < face.count; i++) {
+      const s = 1 - face.getZ(i) / 2250
+      out[i] = [(face.getX(i) + 35) / s, (face.getY(i) - 78) / s]
+    }
+    return out
+  }
+  const triArea = (p, a, b, c) =>
+    0.5 * ((p[b][0] - p[a][0]) * (p[c][1] - p[a][1]) - (p[b][1] - p[a][1]) * (p[c][0] - p[a][0]))
+  const overshoot = (v, a, b) => Math.max(0, Math.min(a, b) - v, v - Math.max(a, b))
+  const dist3 = (a, b) => Math.hypot(
+    face.getX(a) - face.getX(b), face.getY(a) - face.getY(b), face.getZ(a) - face.getZ(b))
+
+  const restScene = async () => {
+    await pose({ listening: false }, false, 40)
+    return {
+      p: proj2d(),
+      glasses: [[33, 133], [362, 263], [133, 362], [33, 263]].map(([a, b]) => dist3(a, b)),
+    }
+  }
+  const base = await restScene()
+
+  async function inspectSequence(input, until = 3600) {
+    let now = 0
+    globalThis.performance = { now: () => now }
+    globalThis.matchMedia = () => ({ matches: false })
+    const s = await createCamille({ clientHeight: 480 })
+    let maxFloatY = 0, maxFloatX = 0, maxSeesaw = 0, minGapCM = 9, maxGlassErr = 0, flips = 0
+    const restGapCM = base.p[152][1] - base.p[513][1]
+    for (now = 40; now <= until; now += 40) {
+      s.update({ volume: 0, vowel: .4, listening: true, ...input(now) })
+      const p = proj2d()
+      const dy = i => p[i][1] - base.p[i][1]
+      const dx = i => p[i][0] - base.p[i][0]
+      maxFloatY = Math.max(maxFloatY, overshoot(dy(513), dy(152), dy(531)), overshoot(dy(516), dy(152), dy(531)))
+      maxFloatX = Math.max(maxFloatX, overshoot(dx(513), dx(152), dx(531)), overshoot(dx(516), dx(152), dx(531)))
+      maxSeesaw = Math.max(maxSeesaw, Math.abs(dy(520) - dy(521)))
+      minGapCM = Math.min(minGapCM, (p[152][1] - p[513][1]) / restGapCM)
+      for (const [k, [a, b]] of [[33, 133], [362, 263], [133, 362], [33, 263]].entries()) {
+        maxGlassErr = Math.max(maxGlassErr, Math.abs(dist3(a, b) / base.glasses[k] - 1))
+      }
+      for (let t = 0; t < mesh.indices.length; t += 3) {
+        const a = mesh.indices[t], b = mesh.indices[t + 1], c = mesh.indices[t + 2]
+        if (a < 468 && b < 468 && c < 468) continue
+        const a0 = triArea(base.p, a, b, c)
+        if (Math.abs(a0) < 4) continue
+        if (triArea(p, a, b, c) / a0 <= 0) flips++
+      }
+      assert.equal(face.getX(543), rest[8], 'studio wall stays pinned across neck/head motion')
+    }
+    return { maxFloatY, maxFloatX, maxSeesaw, minGapCM, maxGlassErr, flips }
+  }
+
+  // Speaking with oscillating jaw + emphasis + posture shifts + head motion (audio fallback & GPU).
+  const audioSpeech = await inspectSequence(ms => {
+    const t = ms / 1000
+    return {
+      speaking: true, listening: false,
+      volume: .55 + .45 * Math.abs(Math.sin(t * 4.2)),
+      vowel: .15 + .85 * (.5 + .5 * Math.sin(t * 11.5)),
+      spread: .45 + .25 * Math.cos(t * 7),
+      voiced: 1,
+    }
+  })
+  const gpuSpeech = await inspectSequence(ms => {
+    const t = ms / 1000
+    const j = .1 + .9 * (.5 + .5 * Math.sin(t * 11))
+    return { speaking: true, listening: false, volume: .85, pose: packet(j, .2 * (1 - j)) }
+  })
+  const extremeRollSpeak = await inspectSequence(ms => ({
+    speaking: true, listening: false, volume: .95,
+    vowel: (ms % 400) < 200 ? .95 : .1, spread: .5, voiced: 1,
+    cue: { expression: ms < 1400 ? 'surprised' : ms < 2600 ? 'curious' : 'nod', gesture: 'none',
+      at: ms < 1400 ? 0 : ms < 2600 ? 1400 : 2600, until: 4000 },
+  }))
+  const listenReact = await inspectSequence(ms => ({
+    listening: true,
+    userVoice: (ms % 1800) < 900 ? .45 : 0,
+    userCaption: ms >= 900 && ms < 1000 ? { text: 'Comment ça va ?', at: 900 } : undefined,
+  }), 2400)
+
+  for (const [label, r] of [['audio', audioSpeech], ['gpu', gpuSpeech], ['extreme', extremeRollSpeak], ['listen', listenReact]]) {
+    assert.equal(r.flips, 0, `${label}: no flipped neck/hair/halo triangles (${r.flips})`)
+    assert.ok(r.maxFloatY < 4.5, `${label}: neck stays anchored vertically between chin and chest (${r.maxFloatY.toFixed(2)})`)
+    assert.ok(r.maxFloatX < 6, `${label}: neck stays anchored horizontally between chin and chest (${r.maxFloatX.toFixed(2)})`)
+    assert.ok(r.maxSeesaw < 14, `${label}: shoulders stay grounded without roll seesaw (${r.maxSeesaw.toFixed(1)})`)
+    assert.ok(r.minGapCM > .55, `${label}: chin-to-mid-neck gap avoids submental crush (${r.minGapCM.toFixed(2)})`)
+    assert.ok(r.maxGlassErr < .01, `${label}: glasses remain rigid (${r.maxGlassErr.toFixed(4)})`)
+  }
+
+  // Upper-front neck (513) yields gently downward with wide jaw opening while shoulders stay unaffected.
+  await pose({ speaking: true, listening: false, volume: .5, pose: packet(0, 0) }, false, 400)
+  const closedNeckY = face.getY(513), closedShldY = face.getY(520)
+  await pose({ speaking: true, listening: false, volume: .5, pose: packet(1, 0) }, false, 400)
+  const openNeckY = face.getY(513), openShldY = face.getY(520)
+  assert.ok(closedNeckY - openNeckY > 5 && closedNeckY - openNeckY < 16,
+    `upper neck yields smoothly with jaw (${(closedNeckY - openNeckY).toFixed(2)})`)
+  assert.ok(Math.abs(closedShldY - openShldY) < .01, 'jaw opening does not move shoulders')
+
+  // Head roll keeps full liveliness while shoulders stay calm (no 60+ unit seesaw).
+  await pose(cue('surprised'), false, 400)
+  const headTilt = Math.abs(face.getY(234) - face.getY(454) - (base.p[234][1] - base.p[454][1]))
+  const shldTilt = Math.abs(face.getY(520) - face.getY(521) - (base.p[520][1] - base.p[521][1]))
+  assert.ok(headTilt > 55, `head roll retains full expressiveness (${headTilt.toFixed(1)})`)
+  assert.ok(shldTilt < headTilt * .22, `shoulders stay calm under head roll (${shldTilt.toFixed(1)} vs ${headTilt.toFixed(1)})`)
+}

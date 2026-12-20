@@ -164,9 +164,24 @@ export async function createCamille(canvas) {
     const cheek = Math.max(0,1-((Math.abs(x-555)-138)/80)**2-((y-714)/67)**2)
     const upperCheek = cheek*(1-smoothstep(y,726,746))
     const chin = .28*dy*smoothstep(y,815,880)
+    const rawH = h / 100
+    // Regrade the neck and lower-hair transition so head rotation tapers smoothly
+    // from chin (1.0) through mid-neck (~0.56) and collarbone (~0.18) to grounded
+    // shoulders (~0.03), while keeping face (1.0), hair (0.96), upper halo and wall fixed.
+    let headH = rawH, neckJaw = 0
+    if (rawH > 0 && rawH < .9 && y > 910) {
+      const neckCol = 1 - smoothstep(Math.abs(x - 555), 140, 340)
+      const neckV = 1 - smoothstep(y, 920, 1105)
+      headH = z > -220
+        ? Math.min(.62, .03 + .72 * neckCol * neckV)
+        : Math.min(.58, .40 + .22 * neckCol * neckV)
+      if (z > -220) {
+        neckJaw = .54 * (1 - smoothstep(Math.abs(x - 555), 40, 240)) * (1 - smoothstep(y, 945, 1085))
+      }
+    }
     const offset = i < 468*7 && y >= 700 ? packetSize : 0
     if (offset) packetSize += 3
-    points.push({x:(x-width/2)*scale, y:(height/2-y)*scale, z, h:h/100, dx, dy, dz,
+    points.push({x:(x-width/2)*scale, y:(height/2-y)*scale, z, h:headH, rawH, neckJaw, dx, dy, dz,
       lip, offset, eye, lid, open, travel, brow, corner, cheek, upperCheek, chin, cx:cx-width/2})
     uv.push(x,y)
     articulation.push(x+dx,y+dy)
@@ -284,7 +299,7 @@ export async function createCamille(canvas) {
   })
   resize.observe(canvas)
   const angle = new THREE.Euler(), rotation = new THREE.Quaternion()
-  const pivot = new THREE.Vector3(-24,84,-165), pt = new THREE.Vector3()
+  const pivot = new THREE.Vector3(-22,-65,-170), pt = new THREE.Vector3()
   const opposite = new THREE.Vector3(), midpoint = new THREE.Vector3()
   const rest = new THREE.Vector3(), target = rest.clone(), follow = rest.clone(), posture = rest.clone()
   const swayTo = rest.clone(), swayA = rest.clone(), swayB = rest.clone()
@@ -479,7 +494,8 @@ export async function createCamille(canvas) {
       follow.lerp(t-shiftAt>1 ? rest : target,settle)
       posture.lerp(follow,settle)
       const shift = move*posture.x
-      const rise = move*(posture.y-44*pitch+18*emphasis)
+      const bodyRise = move*posture.y
+      const headRise = move*(-44*pitch+18*emphasis)
       const intent = detail*attention*focus*(1-smile)*(1-surprise)
       const turn = detail*(.045*focus-.03*smile-.034*surprise)
       // Eyes are never still. Human conversational fixations land every ~0.5-1.4 s,
@@ -518,28 +534,44 @@ export async function createCamille(canvas) {
       // The open-mouth exposure has naturally raised corners.
       const relaxCorners = Math.max((7+5*intent)*relaxed,(12+4*jaw)*sympathy)
       const lift = move*(3.5*focus+4*emphasis+6*Math.max(0,volume-emphasis))+listenBrow+surprise*17
+      const chinPt = points[152]
+      const chinPacked = gpu && chinPt.offset
+      const chinDropX = chinPacked ? (gpu[chinPt.offset]-128)/2 : jaw*chinPt.dx
+      const chinDropY = (chinPacked ? (gpu[chinPt.offset+1]-128)/2 : -jaw*chinPt.dy) - gasp*chinPt.chin
+      const chinDropZ = chinPacked ? (gpu[chinPt.offset+2]-128)/2 : jaw*chinPt.dz
       function pose(buffer,i,x,y,z,h) {
-        pt.set(x,y,z).sub(pivot)
-        // Fade the extra rotation before the steep temple and ear contours.
-        // The dental arch and both lips share the full neck transform.
-        const w = smoothstep(z,-120,-45)
+        // Clamp deep hair-halo vertices (z=-390 behind the hair/neck edge) near the
+        // cervical plane so pitch/yaw never levers them opposite to the jaw/neck in front.
+        const zRot = h>0 && h<.85 ? Math.max(z,-210) : z
+        pt.set(x,y,zRot).sub(pivot)
+        // Fade the extra rotation before the steep temple and ear contours while
+        // keeping mid-neck twist uniform across left/center/right.
+        const w = Math.max(smoothstep(z,-120,-45), h>.25 && h<.85 && y<-180 ? .45 : 0)
         const tx = pt.x, tz = pt.z
         pt.x += (tx*recede+tz*twist)*w
         pt.z += (tz*recede-tx*twist)*w
         pt.applyQuaternion(rotation).add(pivot)
-        // Compensate for the studio camera offset at each depth. Blend neck roll
-        // into the shoulders and pin the backdrop, including during a lean.
+        // Compensate for the studio camera offset at each depth. Keep the head
+        // rigid above the jawline, keep the outer hair halo centered between hair
+        // and backdrop, and keep neck/shoulders grounded without seesaw.
         const scale = 1-z/distance
         const {x:cx,y:cy} = camera.position
         const rim = 1-smoothstep(Math.max(Math.abs(x/scale-cx),Math.abs(y/scale-cy)),620,780)
         const shoulders = smoothstep(-y/scale,125,575)
         const torso = rim*scale*(1-.86*shoulders)
-        buffer.setXYZ(i,x+cx*(1-scale)+h*(pt.x-x)+torso*(shift-angle.z*(y/scale-pivot.y)*(1-h)),
-          y+cy*(1-scale)+h*(pt.y-y)+torso*(rise+angle.z*(x/scale-pivot.x)*(1-h)+breath*(2.6+7.2*shoulders)+8*shoulders*intent),
-          z+h*(pt.z-z)+torso*(lean+breath*(1.6+2*shoulders)))
+        const neckZone = h>0 && h<.85 && -y/scale>210
+        const carry = rim*scale*(h>.9 ? 1 : neckZone ? Math.min(1-.86*shoulders, .31+.64*h) : 1-.86*shoulders)
+        // Smooth vertical fade of roll follow: ~42% on the upper hair halo (keeps
+        // halo centered between hair and studio wall), fading to ~10% on neck/shoulders.
+        const haloFade = 1-smoothstep(-y/scale,160,300)
+        const rollFollow = (.10 + .34*haloFade)*torso*(1-h)
+        buffer.setXYZ(i,
+          x+cx*(1-scale)+h*(pt.x-x)+carry*shift-rollFollow*angle.z*(y/scale-pivot.y),
+          y+cy*(1-scale)+h*(pt.y-y)+carry*bodyRise+rim*scale*h*headRise+rollFollow*angle.z*(x/scale-pivot.x)+torso*(breath*(2.6+7.2*shoulders)+8*shoulders*intent),
+          z+h*(pt.z-zRot)+carry*lean+torso*breath*(1.6+2*shoulders))
       }
       for (let i=0;i<points.length;i++) {
-        const {x,y,z,h,dx,dy,dz,lip,offset:k,eye,lid,open,travel,brow,corner,cheek,upperCheek,chin,cx} = points[i]
+        const {x,y,z,h,neckJaw,dx,dy,dz,lip,offset:k,eye,lid,open,travel,brow,corner,cheek,upperCheek,chin,cx} = points[i]
         const grin = totalSmile*corner
         if (eye || travel) {
           const drop = travel*blink
@@ -552,9 +584,9 @@ export async function createCamille(canvas) {
         }
         else {
           const packed = gpu && k
-          const ax = packed ? (gpu[k]-128)/2 : jaw*dx-.57*round*lip*x
-          const ay = packed ? (gpu[k+1]-128)/2 : -jaw*dy
-          const az = packed ? (gpu[k+2]-128)/2 : jaw*dz+28*round*lip
+          const ax = (packed ? (gpu[k]-128)/2 : jaw*dx-.57*round*lip*x) + neckJaw*chinDropX
+          const ay = (packed ? (gpu[k+1]-128)/2 : -jaw*dy) + neckJaw*chinDropY
+          const az = (packed ? (gpu[k+2]-128)/2 : jaw*dz+28*round*lip) + neckJaw*chinDropZ
           // Purse toward the centre, rolling the upper lip over the incisors.
           const purse = gasp*(.44*lip+.09*corner)
           const loosen = gasp*cheek+release*upperCheek
