@@ -57,7 +57,7 @@ test("the shell redirects, and API answers never leak past their guard", async (
 
   // The socket and mutating paths are cross-site guarded before anything else, so a missing
   // Origin is refused even though the browser always sends one.
-  for (const path of ["/api/live", "/api/live/stop", "/api/writing", "/api/gpu/warm", "/api/gpu/release"]) {
+  for (const path of ["/api/live", "/api/live/stop", "/api/live/webrtc", "/api/writing", "/api/gpu/warm", "/api/gpu/release"]) {
     const res = await get(path);
     assert.equal(res.status, 403, path);
     assert.deepEqual(await res.json(), { error: "invalid_origin" }, path);
@@ -66,7 +66,7 @@ test("the shell redirects, and API answers never leak past their guard", async (
   // With the right Origin but no session, every API path is a sign-in prompt,
   // known or not — an unknown route must not answer 404 to a stranger.
   const sameOrigin = { origin: env.PUBLIC_ORIGIN };
-  for (const path of ["/api/live", "/api/options", "/api/diagnostics", "/api/gpu/status", "/api/gpu/warm", "/api/gpu/release", "/api/whatever"]) {
+  for (const path of ["/api/live", "/api/live/webrtc", "/api/options", "/api/diagnostics", "/api/gpu/status", "/api/gpu/warm", "/api/gpu/release", "/api/whatever"]) {
     const res = await get(path, sameOrigin);
     assert.equal(res.status, 401, path);
     assert.deepEqual(await res.json(), { error: "sign_in" }, path);
@@ -115,9 +115,11 @@ async function socket(query) {
 test("the socket accepts the parameters the page sends", async () => {
   for (const query of [
     "provider=openai&gpu=0&continuous=1",
+    "provider=openai&gpu=0&continuous=1&transport=webrtc",
+    "provider=openai&gpu=0&continuous=1&transport=ws",
     "provider=gemini&gpu=0&continuous=1&level=b1",
     "provider=openai&gpu=0&continuous=1&level=&memory=0",
-    "provider=openai&gpu=0&continuous=1&level=b2&memory=1",
+    "provider=openai&gpu=0&continuous=1&level=b2&memory=1&transport=webrtc",
   ]) {
     const { res, sent } = await socket(query);
     assert.equal(res.status, 200, query);
@@ -132,6 +134,9 @@ test("a parameter the page never sends is still refused, and so is a bad value",
     "provider=openai&gpu=0&continuous=1&memory=yes",
     "provider=openai&gpu=0&continuous=1&level=b1&level=b2",
     "provider=openai&provider=gemini&gpu=0&continuous=1",
+    "provider=gemini&gpu=0&continuous=1&transport=webrtc",
+    "provider=openai&gpu=0&continuous=0&transport=webrtc",
+    "provider=openai&gpu=0&continuous=1&transport=sip",
   ]) {
     const { res, sent } = await socket(query);
     assert.equal(res.status, 400, query);
@@ -247,4 +252,80 @@ test("GPU pre-warm, status, and release routes enforce owner, origin, method, an
   }), baseEnv);
   assert.equal(relRes.status, 200);
   assert.equal(forwarded[2].url, baseEnv.PUBLIC_ORIGIN + "/api/gpu/release");
+});
+
+test("WebRTC SDP relay route enforces origin, owner gate, method, body bounds, and API key secrecy", async () => {
+  const forwarded = [];
+  const baseEnv = {
+    PUBLIC_ORIGIN: "https://tutor.example",
+    SESSION_SECRET: secret,
+    OWNER_SUB: "owner-1",
+    OPENAI_API_KEY: "sk-super-secret-openai-key",
+    LESSON: {
+      getByName: () => ({
+        fetch: async request => {
+          forwarded.push({
+            method: request.method,
+            url: request.url,
+            sub: request.headers.get("x-lesson-sub"),
+            body: await request.text(),
+          });
+          return Response.json({ sdp: "v=0\r\n", sessionId: "live_1", remainingSeconds: 1800 });
+        },
+      }),
+    },
+  };
+  const ownerCookie = await sessionCookie({
+    sub: "owner-1", email: "owner@example.com", emailVerified: true, name: "",
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  });
+  const guestCookie = await sessionCookie({
+    sub: "guest-2", email: "guest@example.com", emailVerified: true, name: "",
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  });
+
+  // Non-owner cannot relay SDP.
+  const guestRes = await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + "/api/live/webrtc", {
+    method: "POST",
+    headers: { cookie: guestCookie, origin: baseEnv.PUBLIC_ORIGIN, "content-type": "application/json" },
+    body: JSON.stringify({ sdp: "v=0\r\n", token: "tok" }),
+  }), baseEnv);
+  assert.equal(guestRes.status, 403);
+  assert.deepEqual(await guestRes.json(), { error: "owner_only" });
+
+  // Wrong HTTP method, content-type, or missing OpenAI key are refused before reaching the DO.
+  const getRes = await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + "/api/live/webrtc", {
+    method: "GET", headers: { cookie: ownerCookie, origin: baseEnv.PUBLIC_ORIGIN },
+  }), baseEnv);
+  assert.equal(getRes.status, 405);
+
+  const badType = await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + "/api/live/webrtc", {
+    method: "POST",
+    headers: { cookie: ownerCookie, origin: baseEnv.PUBLIC_ORIGIN, "content-type": "text/plain" },
+    body: "v=0\r\n",
+  }), baseEnv);
+  assert.equal(badType.status, 400);
+
+  const noKey = await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + "/api/live/webrtc", {
+    method: "POST",
+    headers: { cookie: ownerCookie, origin: baseEnv.PUBLIC_ORIGIN, "content-type": "application/json" },
+    body: JSON.stringify({ sdp: "v=0\r\n", token: "tok" }),
+  }), { ...baseEnv, OPENAI_API_KEY: "" });
+  assert.equal(noKey.status, 503);
+  assert.deepEqual(await noKey.json(), { error: "provider_unavailable" });
+  assert.equal(forwarded.length, 0);
+
+  // Valid owner POST forwards cleanly to the owner Durable Object and never leaks the API key.
+  const okRes = await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + "/api/live/webrtc?ignored=1", {
+    method: "POST",
+    headers: { cookie: ownerCookie, origin: baseEnv.PUBLIC_ORIGIN, "content-type": "application/json" },
+    body: JSON.stringify({ sdp: "v=0\r\n", token: "tok-1" }),
+  }), baseEnv);
+  assert.equal(okRes.status, 200);
+  const text = await okRes.text();
+  assert.doesNotMatch(text, /sk-super-secret-openai-key/);
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].url, baseEnv.PUBLIC_ORIGIN + "/api/live/webrtc");
+  assert.equal(forwarded[0].sub, "owner-1");
+  assert.deepEqual(JSON.parse(forwarded[0].body), { sdp: "v=0\r\n", token: "tok-1" });
 });

@@ -60,7 +60,7 @@ const events = {}, storage = new Map(), disk = new Map();
 const browser = vm.createContext({
   crypto, sessionStorage:{setItem:(k,v) => storage.set(k,v), getItem:k => storage.get(k), removeItem:k => storage.delete(k)},
   localStorage:{setItem:(k,v) => disk.set(k,v), getItem:k => disk.get(k), removeItem:k => disk.delete(k)},
-  AudioContext, WebSocket, URL, Blob, TextEncoder, atob, performance, location:{href:"https://example.com/", protocol:"https:"},
+  AudioContext, WebSocket, URL, Blob, TextEncoder, atob, btoa, performance, location:{href:"https://example.com/", protocol:"https:"},
   AudioWorkletNode:class { port = port = {postMessage:noop}; connect() {} },
   document:{ getElementById:id => ui[id],
     querySelector:sel => {
@@ -1856,4 +1856,346 @@ assert.equal(ui.subs.attributes["aria-pressed"], "true");
   browser.setTimeout = savedSetTimeout;
   browser.clearTimeout = savedClearTimeout;
   browser.fetch = savedFetch;
+}
+
+// OpenAI GPT-Live-1.2 WebRTC duplex: SDP relay, sendonly H.264 video transceiver,
+// oai-events handling, camera & screen share replaceTrack without renegotiation,
+// remote audio tap -> Colab GPU lipsync anchor sync, daily cap cutoff, and WS fallback.
+{
+  const flush = async () => {
+    for (let i = 0; i < 6; i++) await new Promise(done => setImmediate(done));
+  };
+  vm.runInContext("scene = {update:observe}", browser);
+  const pcs = [];
+  const delays = [];
+  const worklets = [];
+  const savedFetch = browser.fetch;
+  const savedWorklet = browser.AudioWorkletNode;
+  const savedGetUserMedia = browser.navigator.mediaDevices.getUserMedia;
+  const savedCreateElement = browser.document.createElement;
+  const savedCreateDelay = AudioContext.prototype.createDelay;
+
+  AudioContext.prototype.createDelay = function () {
+    const node = { delayTime: { value: 0 }, connect: noop, disconnect: noop };
+    delays.push(node);
+    return node;
+  };
+  browser.AudioWorkletNode = class {
+    constructor() {
+      this.port = { postMessage: noop, onmessage: null };
+      worklets.push(this);
+    }
+    connect() {}
+    disconnect() {}
+  };
+  browser.document.createElement = tag => {
+    if (tag === "audio") return { play: async () => {}, pause: noop, srcObject: null };
+    if (tag === "a") return { href: "", rel: "", target: "", textContent: "" };
+    return savedCreateElement ? savedCreateElement(tag) : {};
+  };
+  browser.RTCRtpSender = {
+    getCapabilities(kind) {
+      if (kind !== "video") return { codecs: [] };
+      return { codecs: [{ mimeType: "video/VP8" }, { mimeType: "video/H264" }, { mimeType: "video/VP9" }] };
+    },
+  };
+  browser.RTCPeerConnection = class {
+    iceGatheringState = "complete";
+    connectionState = "new";
+    iceConnectionState = "new";
+    transceivers = [];
+    offerCount = 0;
+    closed = false;
+    constructor() { pcs.push(this); }
+    addTransceiver(trackOrKind, init = {}) {
+      const sender = {
+        track: typeof trackOrKind === "string" ? null : trackOrKind,
+        replaced: [],
+        async replaceTrack(next) { this.track = next; this.replaced.push(next); },
+      };
+      const tx = {
+        kind: typeof trackOrKind === "string" ? trackOrKind : trackOrKind.kind,
+        direction: init.direction,
+        sender,
+        codecPreferences: null,
+        setCodecPreferences(codecs) { this.codecPreferences = codecs; },
+      };
+      this.transceivers.push(tx);
+      return tx;
+    }
+    createDataChannel(label) {
+      this.dc = {
+        label,
+        readyState: "open",
+        sent: [],
+        closed: false,
+        send(text) { this.sent.push(JSON.parse(text)); },
+        close() { this.readyState = "closed"; this.closed = true; },
+        emit(obj) { this.onmessage?.({ data: JSON.stringify(obj) }); },
+      };
+      return this.dc;
+    }
+    async createOffer() {
+      this.offerCount++;
+      return { type: "offer", sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendonly\r\n" };
+    }
+    async setLocalDescription(desc) { this.localDescription = desc; }
+    async setRemoteDescription(desc) { this.remoteDescription = desc; }
+    close() { this.closed = true; }
+  };
+
+  let camTracks = [], screenTracks = [];
+  browser.navigator.mediaDevices.getUserMedia = async opts => {
+    if (opts.video) {
+      const vt = { kind: "video", id: "cam-" + (camTracks.length + 1), stopped: false, stop() { this.stopped = true; } };
+      camTracks.push(vt);
+      return { getTracks: () => [vt], getVideoTracks: () => [vt] };
+    }
+    const at = { kind: "audio", enabled: false, stop: noop };
+    return { getTracks: () => [at], getAudioTracks: () => [at] };
+  };
+  browser.navigator.mediaDevices.getDisplayMedia = async () => {
+    const st = { kind: "video", id: "screen-" + (screenTracks.length + 1), stopped: false, stop() { this.stopped = true; } };
+    screenTracks.push(st);
+    return { getTracks: () => [st], getVideoTracks: () => [st] };
+  };
+
+  const sdpPosts = [];
+  let sdpResponse = () => ({
+    ok: true, status: 200,
+    json: async () => ({ sdp: "v=0\r\na=answer\r\n", sessionId: "live_rtc_1", remainingSeconds: 1800 }),
+  });
+  browser.fetch = async (url, init = {}) => {
+    if (url === "/api/live/webrtc") {
+      sdpPosts.push(JSON.parse(init.body));
+      return sdpResponse();
+    }
+    return { ok: true, json: async () => ({ owner: true, openai: true, gemini: true, colab: true, linked: true }) };
+  };
+
+  // Start OpenAI lesson with GPU enabled & muted initially.
+  provider.value = "openai";
+  ui.gpu.checked = ui.balance.checked = ui.startMuted.checked = true;
+  ui.setup.onchange();
+  assert.match(ui.cost.textContent, /\$0\.05.*\$0\.07.*\$0\.02.*30분/);
+
+  await ui.begin.onclick();
+  assert.equal(ws.url.searchParams.get("provider"), "openai");
+  assert.equal(ws.url.searchParams.get("transport"), "webrtc");
+
+  // Server initializes WebRTC with a session token.
+  ws.emit("webrtc_init", { token: "rtc-token-1", gpu: true, remainingSeconds: 1800 });
+  await flush();
+
+  const pc = pcs.at(-1);
+  assert.ok(pc);
+  assert.equal(pc.offerCount, 1);
+  assert.equal(pc.transceivers.length, 2);
+  assert.equal(pc.transceivers[0].kind, "audio");
+  assert.equal(pc.transceivers[0].direction, "sendrecv");
+  const videoTx = pc.transceivers[1];
+  assert.equal(videoTx.kind, "video");
+  assert.equal(videoTx.direction, "sendonly");
+  assert.equal(videoTx.sender.track, null); // Camera OFF by default
+  assert.equal(videoTx.codecPreferences[0].mimeType, "video/H264");
+  assert.equal(pc.dc.label, "oai-events");
+  assert.equal(sdpPosts.length, 1);
+  assert.equal(sdpPosts[0].token, "rtc-token-1");
+  assert.match(sdpPosts[0].sdp, /^v=0\r\n/);
+  assert.equal(pc.remoteDescription.type, "answer");
+  // WebRTC MUST NOT send session.start; it waits for session.started.
+  assert.equal(pc.dc.sent.some(e => e.type === "session.start"), false);
+  assert.equal(ui.camera.disabled, true);
+
+  // session.started activates controls and enables camera + screen share.
+  pc.dc.emit({ type: "session.started", session: { id: "live_rtc_1" } });
+  assert.equal(ws.sent.at(-1), "webrtc_started");
+  assert.equal(ui.camera.disabled, false);
+  assert.equal(ui.share.hidden, false);
+  assert.equal(ui.share.disabled, false);
+  assert.match(ui.cameraNote.textContent, /OpenAI.*\$0\.07/);
+
+  // Camera toggle ON uses replaceTrack(camTrack) with zero renegotiation.
+  await ui.camera.onclick();
+  assert.equal(pc.offerCount, 1);
+  assert.equal(videoTx.sender.track, camTracks[0]);
+  assert.equal(ui.camera.textContent, "카메라 끄기");
+  assert.equal(ui.selfView.hidden, false);
+  assert.match(ui.cameraNote.textContent, /OpenAI에 카메라 영상 공유 중/);
+
+  // Switching to Screen Share stops camera and attaches screen track on the SAME transceiver.
+  await ui.share.onclick();
+  assert.equal(pc.offerCount, 1);
+  assert.equal(camTracks[0].stopped, true);
+  assert.equal(videoTx.sender.track, screenTracks[0]);
+  assert.equal(ui.share.textContent, "공유 중지");
+  assert.equal(ui.camera.textContent, "카메라 켜기");
+  assert.match(ui.cameraNote.textContent, /OpenAI에 화면 공유 중/);
+
+  // Browser "Stop sharing" ends screen share via replaceTrack(null) with zero renegotiation.
+  screenTracks[0].onended();
+  assert.equal(pc.offerCount, 1);
+  assert.equal(videoTx.sender.track, null);
+  assert.equal(ui.selfView.hidden, true);
+  assert.equal(ui.share.textContent, "화면 공유");
+
+  // Camera ON then OFF via button toggles replaceTrack cleanly.
+  await ui.camera.onclick();
+  assert.equal(videoTx.sender.track, camTracks[1]);
+  await ui.camera.onclick();
+  assert.equal(camTracks[1].stopped, true);
+  assert.equal(videoTx.sender.track, null);
+  assert.equal(pc.offerCount, 1);
+
+  // oai-events: transcripts, validated avatar_cue (+ function_call_output + response.create),
+  // rejected invalid avatar_cue, and safe web_search sources.
+  const links = [];
+  ui.sources.append = a => links.push(a);
+  pc.dc.emit({ type: "session.input_transcript.delta", delta: "Bonjour Camille" });
+  pc.dc.emit({ type: "session.output_transcript.delta", delta: "Salut ! « Comment ça va ? »" });
+  assert.equal(ui.user.textContent, "Bonjour Camille");
+  assert.equal(ui.tutor.textContent, "Salut ! « Comment ça va ? »");
+
+  pc.dc.emit({
+    type: "response.event",
+    event: {
+      type: "response.output_item.done",
+      item: {
+        type: "function_call", call_id: "rtc_cue_1", name: "avatar_cue",
+        arguments: JSON.stringify({ expression: "smile", gesture: "wave" }),
+      },
+    },
+  });
+  frame();
+  assert.equal(cue.expression, "smile");
+  assert.equal(cue.gesture, "wave");
+  assert.deepEqual(pc.dc.sent.slice(-2), [
+    {
+      type: "response.item.create",
+      item: { type: "function_call_output", call_id: "rtc_cue_1", output: JSON.stringify({ result: "ok" }) },
+    },
+    { type: "response.create" },
+  ]);
+
+  // Invalid avatar_cue args never update cue, still acknowledge with error.
+  pc.dc.emit({
+    type: "response.event",
+    event: {
+      type: "response.output_item.done",
+      item: {
+        type: "function_call", call_id: "rtc_cue_bad", name: "avatar_cue",
+        arguments: JSON.stringify({ expression: "smile", gesture: "dance" }),
+      },
+    },
+  });
+  assert.equal(cue.gesture, "wave");
+  assert.ok(JSON.parse(pc.dc.sent.at(-2).item.output).error);
+  assert.deepEqual(pc.dc.sent.at(-1), { type: "response.create" });
+
+  // Safe web_search sources render, unsafe http links are dropped.
+  pc.dc.emit({
+    type: "response.event",
+    event: {
+      type: "response.completed",
+      response: {
+        output: [{
+          type: "web_search_call",
+          action: {
+            sources: [
+              { title: "Bad", url: "http://evil.example/" },
+              { title: "RFI", url: "https://www.rfi.fr/fr/" },
+            ],
+          },
+        }],
+      },
+    },
+  });
+  assert.deepEqual(links.map(a => a.href), ["https://www.rfi.fr/fr/"]);
+
+  // Remote audio track -> DelayNode(0.22) + AudioWorklet tap -> DO lipsync -> synced GPU frames.
+  const remoteTrack = { kind: "audio" };
+  pc.ontrack({ track: remoteTrack, streams: [{ getAudioTracks: () => [remoteTrack] }] });
+  await flush();
+  assert.equal(delays.at(-1).delayTime.value, 0.22);
+  const tapNode = worklets.at(-1);
+  ctx.currentTime = 1.0;
+  const voicedChunk = new Int16Array(640).fill(2000).buffer;
+  tapNode.port.onmessage({ data: voicedChunk });
+  tapNode.port.onmessage({ data: voicedChunk });
+  assert.equal(ws.last.type, "lipsync");
+  assert.equal(ws.last.id, 1);
+  assert.equal(ws.last.reset, true);
+  assert.equal(atob(ws.last.data).length, 2560);
+  // DO returns Colab GPU frames for id 1; advancing audio clock to 1.0 + 0.22 - 0.04 = 1.18 renders pose!
+  ws.emit("frames", { id: 1, frames: [btoa("Z"), btoa("Y")], fps: 25 });
+  ctx.currentTime = 1.19;
+  frame();
+  assert.equal(pose, "Z".charCodeAt(0));
+
+  // Cut button interrupts via oai-events and resets DO GPU lipsync queue.
+  ui.cut.onclick();
+  assert.deepEqual(pc.dc.sent.at(-1), {
+    type: "session.instructions.append", delegation_id: null, content: "Stop speaking now.",
+  });
+  assert.ok(ws.sent.includes("lipsync_reset"));
+  assert.ok(ws.sent.includes("turn"));
+
+  // Server daily_cap error closes WebRTC cleanly via session.close and stops the lesson.
+  ws.emit("error", { code: "daily_cap", message: "오늘 API 수업 상한 30분에 닿아 수업을 마쳤어요." });
+  assert.deepEqual(pc.dc.sent.at(-1), { type: "session.close" });
+  assert.equal(pc.closed, true);
+  assert.equal(ui.practice.hidden, true);
+  assert.match(ui.status.textContent, /상한 30분/);
+
+  // WebRTC ICE failure before session.started falls back seamlessly to WS voice-only mode.
+  ui.gpu.checked = false;
+  ui.startMuted.checked = true;
+  ui.setup.onchange();
+  await ui.begin.onclick();
+  ws.emit("webrtc_init", { token: "rtc-token-2", gpu: false, remainingSeconds: 1800 });
+  await flush();
+  const pcFail = pcs.at(-1);
+  pcFail.connectionState = "failed";
+  pcFail.onconnectionstatechange();
+  assert.equal(pcFail.closed, true);
+  assert.equal(ws.sent.at(-1), "fallback_ws");
+  ws.emit("ready", { rate: 16000, gpu: false });
+  assert.equal(ui.camera.disabled, true);
+  assert.equal(ui.share.hidden, true);
+  ui.finish.onclick();
+
+  // 429 daily_cap from /api/live/webrtc NEVER triggers WS fallback.
+  sdpResponse = () => ({
+    ok: false, status: 429,
+    json: async () => ({ error: "daily_cap", message: "오늘 API 수업 상한 30분을 다 썼어요." }),
+  });
+  await ui.begin.onclick();
+  ws.emit("webrtc_init", { token: "rtc-token-3", gpu: false, remainingSeconds: 10 });
+  await flush();
+  assert.equal(ws.sent.includes("fallback_ws"), false);
+  assert.equal(ui.practice.hidden, true);
+  assert.match(ui.status.textContent, /상한 30분/);
+
+  // 502 invalid_answer (e.g. missing sessionId) triggers WS voice-only fallback cleanly.
+  sdpResponse = () => ({
+    ok: false, status: 502,
+    json: async () => ({ error: "invalid_answer", message: "WebRTC 응답 형식이 올바르지 않아요." }),
+  });
+  await ui.begin.onclick();
+  ws.emit("webrtc_init", { token: "rtc-token-4", gpu: false, remainingSeconds: 600 });
+  await flush();
+  assert.equal(ws.sent.at(-1), "fallback_ws");
+  ws.emit("ready", { rate: 16000, gpu: false });
+  assert.equal(ui.camera.disabled, true);
+  ui.finish.onclick();
+
+  // Restore mocks cleanly.
+  delete browser.RTCPeerConnection;
+  delete browser.RTCRtpSender;
+  delete browser.navigator.mediaDevices.getDisplayMedia;
+  browser.navigator.mediaDevices.getUserMedia = savedGetUserMedia;
+  browser.AudioWorkletNode = savedWorklet;
+  browser.document.createElement = savedCreateElement;
+  browser.fetch = savedFetch;
+  AudioContext.prototype.createDelay = savedCreateDelay;
 }

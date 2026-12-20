@@ -2,7 +2,8 @@ import { readLink, renewLink, seal, unseal } from "./link.js";
 import { launch, release } from "./runtime.js";
 import { openRenderer } from "./kernel.js";
 import { cacheAccess } from "./cache.js";
-import { talk } from "./talk.js";
+import { talk, talkWebRTC } from "./talk.js";
+import { WebRTCError } from "./webrtc.js";
 
 export const ROOM = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/;
 const REJOIN_MS = 10 * 60000;
@@ -59,6 +60,7 @@ export class Lesson {
     this.gpu = null;
     this.gpuError = null;
     this.warming = false;
+    this.webrtc = null;
   }
 
   log(event, fields = {}) {
@@ -409,7 +411,31 @@ export class Lesson {
         this.warming = false;
       }
     }
+    if (pathname === "/api/live/webrtc") {
+      if (!sub || request.method !== "POST") return new Response(null, { status: 403 });
+      let body;
+      try { body = await request.json(); }
+      catch { return json({ error: "invalid_body" }, 400); }
+      const { sdp, token } = body || {};
+      if (typeof sdp !== "string" || !sdp || typeof token !== "string" || !token) {
+        return json({ error: "invalid_body" }, 400);
+      }
+      if (!this.webrtc) return json({ error: "no_active_session" }, 409);
+      if (this.webrtc.sub !== sub) return json({ error: "owner_only" }, 403);
+      if (!this.webrtc.handle.matchesToken(token)) return json({ error: "invalid_token" }, 403);
+      try {
+        const answer = await this.webrtc.handle.negotiate(sdp);
+        this.log("lesson.webrtc_sdp");
+        return json(answer, 200);
+      } catch (error) {
+        if (error instanceof WebRTCError) {
+          return json({ error: error.code, message: error.message }, error.status);
+        }
+        return json({ error: "webrtc_failed", message: "WebRTC 연결을 준비하지 못했어요." }, 502);
+      }
+    }
     const provider = searchParams.get("provider");
+    const webrtc = provider === "openai" && searchParams.get("transport") === "webrtc";
     const room = searchParams.get("room");
     if ((gpu || room) && !sub) return new Response("Owner required", { status: 403 });
     const matches = room && this.session?.room === room && this.session.sub === sub;
@@ -457,9 +483,9 @@ export class Lesson {
       if (closed) return;
       if (event.type === "status") pendingStatus = event;
       if (event.type === "mode") mode = event;
-      if (event.type === "ready") {
+      if (event.type === "ready" || event.type === "webrtc_ready") {
         stage = "ready";
-        ready = event;
+        if (event.type === "ready") ready = event;
         this.log("lesson.voice_ready", { gpu: !!event.gpu });
       }
       deliver(event);
@@ -548,8 +574,12 @@ export class Lesson {
       });
       if (resume) {
         this.log("lesson.resume", { stage });
-        if (!ready && pendingStatus) deliver(pendingStatus);
-        if (ready) {
+        if (!ready && !voice?.webrtc && pendingStatus) deliver(pendingStatus);
+        if (voice?.webrtc) {
+          const gpu = !!holder?.render;
+          if (!gpu) deliver({ type: "status", gpu: false, message: "기본 립싱크로 대화를 이어갑니다." });
+          this.ctx.waitUntil(voice.webrtc.reinit());
+        } else if (ready) {
           const gpu = !!holder.render;
           if (!gpu) deliver({ type: "status", gpu: false, message: "기본 립싱크로 대화를 이어갑니다." });
           deliver({ ...ready, gpu });
@@ -681,12 +711,38 @@ export class Lesson {
         voice = ready = undefined;
         stage = "voice";
       };
+      const startWs = async () => {
+        try {
+          if (closed || !socket || voice !== current) return;
+          current.cleanup = await talk(client, this.env, provider, holder, lost, continuous, send, level, sub, remember);
+          if (closed || voice !== current) current.cleanup();
+        } catch {
+          send({ type: "error", message: "음성 연결을 준비하지 못했어요. 연결과 설정을 확인하세요." });
+          lost();
+        }
+      };
       try {
         status("음성 모델 연결 중");
         if (closed || !socket) return;
         voice = current;
-        current.cleanup = await talk(client, this.env, provider, holder, lost, continuous, send, level, sub, remember);
-        if (closed || voice !== current) current.cleanup();
+        if (webrtc) {
+          const onFallback = () => {
+            if (closed || current !== voice) return;
+            if (this.webrtc?.handle === current.webrtc) this.webrtc = null;
+            current.webrtc = null;
+            this.log("lesson.webrtc_fallback");
+            this.ctx.waitUntil(startWs());
+          };
+          current.webrtc = await talkWebRTC(client, this.env, holder, lost, send, level, sub, remember, onFallback);
+          current.cleanup = () => {
+            if (this.webrtc?.handle === current.webrtc) this.webrtc = null;
+            current.webrtc?.cleanup();
+          };
+          if (closed || voice !== current) current.cleanup();
+          else this.webrtc = { sub, handle: current.webrtc };
+          return;
+        }
+        await startWs();
       } catch {
         send({ type: "error", message: "음성 연결을 준비하지 못했어요. 연결과 설정을 확인하세요." });
         lost();

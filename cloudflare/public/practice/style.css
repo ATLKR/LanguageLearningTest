@@ -106,6 +106,7 @@ main:has(#practice:not([hidden])) #clock { display: flex }
   border-radius: 14px; border: 2px solid #ffffffcf;
   background: var(--ink); box-shadow: 0 3px 14px #193b3740;
 }
+#selfView.screen { transform: none; object-fit: contain; width: 32%; aspect-ratio: 16/10 }
 #lessonMode {
   border-radius: 20px; padding: 5px 11px;
   color: var(--teal); background: #e4eee6;
@@ -305,16 +306,18 @@ summary, .logout { padding-block: 9px }
 #tutor { font: 1.55rem/1.28 var(--serif); text-wrap: pretty }
 .controls { grid-template-columns: 1fr .78fr 1fr; gap: 8px; font-size: .87rem }
 .actions { grid-template-columns: 1.25fr 1.25fr .85fr; margin-top: 6px; gap: 8px }
+.actions:has(#share:not([hidden])) { grid-template-columns: 1.15fr 1fr 1fr .8fr }
 .actions button { font-size: .96rem; gap: 6px }
-#camera { background: #fffdf8 }
-#camera.sharing { color: white; background: var(--teal); border-color: var(--teal) }
+#camera, #share { background: #fffdf8 }
+#camera.sharing, #share.sharing { color: white; background: var(--teal); border-color: var(--teal) }
 #finish { background: #f7e4dc; color: #943924; border-color: transparent; gap: 10px }
 #talk.muted:enabled { background: #725039 }
-#begin::before, #finish::before, #talk::before, #camera::before, #repeat::before, #speed::before {
+#begin::before, #finish::before, #talk::before, #camera::before, #share::before, #repeat::before, #speed::before {
   content: ""; flex: none; width: 18px; height: 18px; background: currentColor;
   mask: var(--icon) center / contain no-repeat;
 }
 #camera::before { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Crect x='2' y='6' width='14' height='12' rx='3'/%3E%3Cpath d='M16 10l6-3v10l-6-3Z'/%3E%3C/svg%3E") }
+#share::before { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='4' width='20' height='14' rx='2'/%3E%3Cpath d='M8 21h8M12 18v3'/%3E%3C/svg%3E") }
 #finish::before { width: 21px; height: 21px; --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M1 11Q12 3 23 11Q25 13 21 17L16 15V12Q12 11 8 12V15L3 17Q-1 13 1 11'/%3E%3C/svg%3E") }
 #talk::before { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Crect x='9' y='2' width='6' height='13' rx='3'/%3E%3Cpath d='M5 11a7 7 0 0 0 14 0M12 18v4'/%3E%3C/svg%3E") }
 #repeat::before { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 4v6h6M4 10a8 8 0 1 1 1 6'/%3E%3C/svg%3E") }
@@ -326,6 +329,9 @@ summary, .logout { padding-block: 9px }
 @media (max-width: 349px) {
   header, #clock { gap: 4px }
   h1 { font-size: 1.6rem }
+}
+@media (max-width: 479px) {
+  .actions:has(#share:not([hidden])) { grid-template-columns: 1fr 1fr }
 }
 @media (max-width: 379px) {
   #lessonMode { font-size: .75rem; padding: 4px 7px }

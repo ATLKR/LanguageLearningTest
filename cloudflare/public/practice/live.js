@@ -510,7 +510,7 @@ function update() {
     : gpuWarm?.state === 'warming' ? 'GPU 준비 중 · 수업 시작'
     : 'GPU 켜고 수업 시작'
   $('cost').textContent = (model?.value === 'openai'
-    ? 'GPT-Live-1.2로 실시간 음성 수업해요. 필요할 때만 백엔드 모델과 검색이 쓰이며 사용량에 따라 과금돼요.'
+    ? 'GPT-Live-1.2로 실시간 음성·화상 수업해요. 음성 분당 $0.05, 카메라·화면 공유 중 분당 $0.07, 대기 분당 $0.02이며 하루 30분 상한이 적용돼요. 필요할 때만 백엔드 모델과 검색이 쓰여요.'
     : 'Gemini 4 Live로 수업해요. 음성·영상과 검색은 사용량에 따라 과금돼요.') + (wantsGPU
       ? ' 다른 앱으로 전환해도 GPU 준비와 단위 사용은 계속돼요. 10분 안에 돌아오면 같은 수업에 다시 연결돼요.'
       : ' 화면을 벗어나면 통화가 끝나요.')
@@ -671,6 +671,7 @@ const connections = {
   'lesson.gpu_warm_expired':'미사용 GPU 자동 반납', 'lesson.gpu_lost':'GPU 연결 끊김',
   'lesson.gpu_fallback':'GPU 새로 할당',
   'lesson.gpu_ready':'얼굴 준비 완료', 'lesson.gpu_error':'GPU 준비 실패', 'lesson.voice_ready':'음성 연결 완료',
+  'lesson.webrtc_sdp':'WebRTC 연결 수락', 'lesson.webrtc_fallback':'음성 전용 모드로 전환',
   'lesson.voice_lost':'음성 연결 끊김', 'lesson.detach':'재연결 대기', 'lesson.resume':'수업 재연결',
   'lesson.finish':'수업 종료', 'lesson.expired':'복귀 시간 만료', 'lesson.alarm':'예약 점검',
   'lesson.release':'GPU 반납 확인 중', 'lesson.released':'GPU 반납 확인', 'lesson.release_retry':'반납 재확인 예약',
@@ -729,6 +730,7 @@ $('gestures').onclick = ({target}) => {
 
 function disconnect(s, type) {
   cameraOff(s)
+  closeWebRTC(s, true)
   active = null
   clearInterval(s.timer)
   clearTimeout(s.wait)
@@ -737,7 +739,7 @@ function disconnect(s, type) {
   if (s.mic) s.mic.port.onmessage = null
   micMeter(null)
   s.stream?.getTracks().forEach(track => track.stop())
-  s.rate = s.thinking = false
+  s.rate = s.thinking = s.remoteSpeaking = false
   interrupt(s)
   s.ctx?.close()
   const ws = s.ws
@@ -937,19 +939,556 @@ function clock(seconds) {
   $('clock').textContent = mm + ':' + String(seconds % 60).padStart(2, '0')
 }
 
+function isSpeaking(s) {
+  return Boolean(s && (s.sources.size > 0 || s.remoteSpeaking))
+}
+
+function canDisplayMedia() {
+  return typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function'
+}
+
+const OAI_GREETING = 'The lesson just opened. Greet the learner in one short French sentence and invite them to answer.'
+const OAI_INVITATION = 'The learner has been quiet. Invite them to keep going in one short sentence.'
+const OAI_EXPRESSIONS = ['neutral', 'smile', 'amused', 'sympathetic', 'surprised', 'curious', 'nod']
+const OAI_GESTURES = ['none', 'wave', 'one', 'two', 'three', 'open_palm', 'thumbs_up']
+const OAI_QUIET_BYTES = 1200 * 32 // 1.2 seconds at 16 kHz PCM16
+
+function oaiAvatarCue(args) {
+  if (args && typeof args === 'object' && !Array.isArray(args) && Object.keys(args).length === 2 &&
+      OAI_EXPRESSIONS.includes(args.expression) && OAI_GESTURES.includes(args.gesture)) {
+    return { type: 'cue', expression: args.expression, gesture: args.gesture }
+  }
+}
+
+function oaiLinksFor(items) {
+  const citations = items.filter(x => x?.type === 'message').flatMap(x => x.content || [])
+    .flatMap(part => part?.annotations || []).filter(a => a?.type === 'url_citation')
+  const sources = items.filter(x => x?.type === 'web_search_call').flatMap(x => x.action?.sources || [])
+  const links = []
+  for (const source of [...citations, ...sources]) {
+    let url
+    try { url = new URL(source.url) } catch { continue }
+    if (url.protocol !== 'https:' || url.username || url.password || links.some(x => x.url === url.href)) continue
+    links.push({ title: String(source.title || url.hostname).slice(0, 180), url: url.href })
+    if (links.length === 5) break
+  }
+  return links
+}
+
+function b64FromBytes(bytes) {
+  let out = ''
+  for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i])
+  return btoa(out)
+}
+
+function createWebRTCState() {
+  return {
+    token: '',
+    sessionId: '',
+    pc: null,
+    dc: null,
+    audioSender: null,
+    videoTx: null,
+    videoSender: null,
+    sink: null,
+    remoteSource: null,
+    delay: null,
+    tap: null,
+    closing: false,
+    renewing: false,
+    lastRenewal: -Infinity,
+    suppressed: false,
+    suppressTimer: null,
+    quietTimer: null,
+    drainTimer: null,
+    capTimer: null,
+    heard: '',
+    said: '',
+    tutorChars: 0,
+    seenCalls: new Set(),
+    tapPacket: 0,
+    tapBatch: [],
+    tapBatchId: 0,
+    tapReset: true,
+    tapQuietBytes: 0,
+  }
+}
+
+function dcSend(s, event) {
+  const dc = s?.webrtc?.dc
+  if (!dc || dc.readyState !== 'open') return false
+  try {
+    dc.send(JSON.stringify(event))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function flushWebRTCLipsync(s) {
+  const w = s?.webrtc
+  if (!w || !w.tapBatch.length) return
+  if (!s.gpu || s.ws?.readyState !== WebSocket.OPEN) {
+    w.tapBatch.length = 0
+    return
+  }
+  const total = w.tapBatch.reduce((sum, part) => sum + part.byteLength, 0)
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const part of w.tapBatch) {
+    merged.set(part, offset)
+    offset += part.byteLength
+  }
+  w.tapBatch.length = 0
+  send(s, 'lipsync', { id: w.tapBatchId, data: b64FromBytes(merged), reset: !!w.tapReset })
+  w.tapReset = false
+}
+
+function finishWebRTCTurn(s, withReply = true) {
+  const w = s?.webrtc
+  if (!w) return
+  clearTimeout(w.quietTimer)
+  w.quietTimer = null
+  flushWebRTCLipsync(s)
+  const activeTurn = s.remoteSpeaking || !!w.said
+  s.remoteSpeaking = false
+  w.tapQuietBytes = 0
+  w.tutorChars = 0
+  const user = w.heard.replace(/\s+/g, ' ').trim()
+  const assistant = withReply ? w.said.replace(/\s+/g, ' ').trim() : ''
+  w.heard = w.said = ''
+  if (user || assistant) send(s, 'turn', { user, assistant })
+  if (activeTurn) receive(s, { type: 'end' })
+}
+
+function closeWebRTC(s, sendClose = true) {
+  const w = s?.webrtc
+  if (!w) return
+  w.closing = true
+  clearTimeout(w.suppressTimer)
+  clearTimeout(w.quietTimer)
+  clearTimeout(w.drainTimer)
+  clearTimeout(w.capTimer)
+  w.tapBatch.length = 0
+  if (sendClose) dcSend(s, { type: 'session.close' })
+  if (w.tap) {
+    w.tap.port.onmessage = null
+    try { w.tap.port.postMessage('cancel') } catch {}
+    try { w.tap.disconnect() } catch {}
+    w.tap = null
+  }
+  if (w.remoteSource) {
+    try { w.remoteSource.disconnect() } catch {}
+    w.remoteSource = null
+  }
+  if (w.delay) {
+    try { w.delay.disconnect() } catch {}
+    w.delay = null
+  }
+  if (w.sink) {
+    try { w.sink.pause?.() } catch {}
+    try { w.sink.srcObject = null } catch {}
+    w.sink = null
+  }
+  const dc = w.dc, pc = w.pc
+  w.dc = w.pc = w.audioSender = w.videoTx = w.videoSender = null
+  if (dc) {
+    dc.onmessage = dc.onerror = dc.onclose = null
+    try { dc.close() } catch {}
+  }
+  if (pc) {
+    pc.ontrack = pc.onconnectionstatechange = pc.oniceconnectionstatechange = null
+    try { pc.close() } catch {}
+  }
+}
+
+function fallbackFromWebRTC(s) {
+  if (active !== s || !s.webrtc || s.rate) return
+  closeWebRTC(s, false)
+  s.webrtc = null
+  s.remoteSpeaking = false
+  if (s.ws?.readyState === WebSocket.OPEN) {
+    status('WebRTC 연결에 실패해 음성 전용 모드로 전환했어요.')
+    updateCameraNote(s)
+    controls(s)
+    send(s, 'fallback_ws')
+  } else {
+    stop('음성 연결을 준비하지 못했어요. 네트워크를 확인하고 다시 시도해 주세요.')
+  }
+}
+
+function waitForIceGathering(pc, timeoutMs = 2000) {
+  if (!pc || pc.iceGatheringState === 'complete') return Promise.resolve()
+  return new Promise(resolve => {
+    let settled = false
+    const done = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      pc.removeEventListener?.('icegatheringstatechange', onState)
+      resolve()
+    }
+    const onState = () => { if (pc.iceGatheringState === 'complete') done() }
+    const timer = setTimeout(done, timeoutMs)
+    pc.addEventListener?.('icegatheringstatechange', onState)
+  })
+}
+
+async function attachRemoteAudio(s, stream) {
+  const w = s?.webrtc
+  if (active !== s || !w || !s.ctx) return
+  if (w.tap) {
+    w.tap.port.onmessage = null
+    try { w.tap.disconnect() } catch {}
+    w.tap = null
+  }
+  if (w.remoteSource) {
+    try { w.remoteSource.disconnect() } catch {}
+  }
+  if (w.delay) {
+    try { w.delay.disconnect() } catch {}
+  }
+  if (typeof document.createElement === 'function') {
+    const sink = document.createElement('audio')
+    if (sink) {
+      sink.autoplay = true
+      sink.muted = true
+      sink.playsInline = true
+      sink.srcObject = stream
+      sink.play?.().catch(() => {})
+      w.sink = sink
+    }
+  }
+  const remoteSource = s.ctx.createMediaStreamSource(stream)
+  w.remoteSource = remoteSource
+  if (typeof s.ctx.createDelay === 'function') {
+    const delay = s.ctx.createDelay(1)
+    delay.delayTime.value = s.gpu ? .22 : 0
+    w.delay = delay
+    remoteSource.connect(delay)
+    delay.connect(s.meter)
+  } else {
+    remoteSource.connect(s.meter)
+  }
+  try {
+    await ensureWorklet(s)
+    if (active !== s || s.webrtc !== w) return
+    const tap = new AudioWorkletNode(s.ctx, 'mic', { channelCount: 1, channelCountMode: 'explicit' })
+    tap.port.onmessage = ({ data }) => tapPacket(s, data)
+    remoteSource.connect(tap)
+    tap.connect(s.ctx.destination)
+    tap.port.postMessage('start')
+    w.tap = tap
+  } catch {
+    // Without the AudioWorklet tap, playback and basic Analyser lipsync still work.
+  }
+}
+
+function tapPacket(s, data) {
+  const w = s?.webrtc
+  if (active !== s || !w || !s.rate || !data?.byteLength || data.byteLength % 2) return
+  const samples = new Int16Array(data)
+  let voiced = false
+  for (let i = 0; i < samples.length; i++) {
+    if (Math.abs(samples[i]) > 140) { voiced = true; break }
+  }
+  if (w.suppressed) {
+    if (voiced) {
+      w.tapQuietBytes = 0
+      clearTimeout(w.suppressTimer)
+      w.suppressTimer = setTimeout(() => { if (s.webrtc === w) w.suppressed = false }, 600)
+    } else {
+      w.tapQuietBytes += data.byteLength
+      if (w.tapQuietBytes >= 16000) {
+        w.suppressed = false
+        w.tapQuietBytes = 0
+        clearTimeout(w.suppressTimer)
+      }
+    }
+    return
+  }
+  if (voiced) {
+    s.greeted = true
+    if (s.notice) {
+      s.notice = false
+      $('avatarStatus').hidden = !s.gpu
+      $('avatarStatus').textContent = s.gpu ? 'Camille · GPU 립싱크 연결됨' : ''
+    }
+    if (!s.remoteSpeaking) {
+      s.remoteSpeaking = true
+      s.turn = true
+      s.chunks.length = 0
+      w.tapReset = true
+      w.tapQuietBytes = 0
+      controls(s)
+      const motion = scene && !matchMedia('(prefers-reduced-motion: reduce)').matches
+      const lead = w.delay?.delayTime?.value ?? (s.gpu ? .22 : 0)
+      if (s.gpu || motion) watchVideo(s, s.ctx.currentTime + lead, motion)
+    }
+    w.tapQuietBytes = 0
+    s.talkHer += 40
+    if (s.chunks.length < 750) {
+      const buf = s.ctx.createBuffer(1, samples.length, 16000)
+      const channel = buf.getChannelData(0)
+      for (let i = 0; i < samples.length; i++) channel[i] = samples[i] / 32768
+      s.chunks.push(buf)
+    }
+    clearTimeout(w.quietTimer)
+    w.quietTimer = setTimeout(() => finishWebRTCTurn(s), 1400)
+  } else {
+    if (!s.remoteSpeaking) return
+    w.tapQuietBytes += data.byteLength
+    if (w.tapQuietBytes >= OAI_QUIET_BYTES) {
+      finishWebRTCTurn(s)
+      return
+    }
+  }
+  if (s.gpu && s.remoteSpeaking) {
+    const lead = w.delay?.delayTime?.value ?? .22
+    const chunkStart = Math.max(s.ctx.currentTime, s.ctx.currentTime + lead - .04)
+    w.tapBatch.push(new Uint8Array(data))
+    if (w.tapBatch.length === 1) {
+      w.tapBatchId = ++w.tapPacket
+      s.anchors.set(w.tapBatchId, chunkStart)
+    }
+    if (w.tapBatch.length >= 2) flushWebRTCLipsync(s)
+  }
+}
+
+function handleOaiFunctionCall(s, item) {
+  const w = s?.webrtc
+  if (!w || item?.type !== 'function_call') return
+  const { call_id, name, arguments: raw } = item
+  if (typeof call_id !== 'string' || !call_id.trim() || w.seenCalls.has(call_id)) return
+  if (w.seenCalls.size >= 128) w.seenCalls.clear()
+  w.seenCalls.add(call_id)
+  let cue
+  if (name === 'avatar_cue' && typeof raw === 'string') {
+    try {
+      cue = oaiAvatarCue(JSON.parse(raw))
+    } catch { /* Invalid JSON arguments are rejected below. */ }
+  }
+  if (cue && !w.suppressed) receive(s, cue)
+  dcSend(s, {
+    type: 'response.item.create',
+    item: {
+      type: 'function_call_output',
+      call_id,
+      output: JSON.stringify(cue ? { result: 'ok' } : { error: 'Unsupported function or invalid arguments' }),
+    },
+  })
+  dcSend(s, { type: 'response.create' })
+}
+
+function handleOaiEvent(s, event) {
+  const w = s?.webrtc
+  if (!w || !event || typeof event !== 'object') return
+  if (event.type === 'session.closed') {
+    clearTimeout(w.drainTimer)
+    send(s, 'webrtc_closed')
+    if (!w.closing && s.rate && !event.error && event.reason === 'expired' &&
+        Date.now() - w.lastRenewal >= 30000) {
+      w.lastRenewal = Date.now()
+      w.renewing = true
+      finishWebRTCTurn(s, true)
+      const token = w.token
+      closeWebRTC(s, false)
+      s.webrtc = createWebRTCState()
+      s.webrtc.lastRenewal = Date.now()
+      s.webrtc.renewing = true
+      void openWebRTC(s, { token, gpu: s.gpu })
+      return
+    }
+    if (!w.closing) stop('음성 세션이 종료됐어요.')
+    return
+  }
+  if (w.closing) return
+  if (event.error?.code === 'credit_balance_exhausted') {
+    return stop('OpenAI API 잔액이 부족해요. Gemini Live를 선택하거나 OpenAI 결제 설정을 확인하세요.')
+  }
+  if (event.type === 'error' || event.error) {
+    return stop('음성 모델 요청이 거절됐어요.')
+  }
+  if (event.type === 'session.started') {
+    if (!s.rate) {
+      clearTimeout(s.wait)
+      s.rate = 16000
+      if (s.attempts) s.resumedUntil = performance.now() + 1200
+      s.attempts = s.since = 0
+      s.started ??= performance.now()
+      s.timer = setInterval(() => clock(Math.floor((performance.now() - s.started) / 1000)), 1000)
+      if (s.gpu) $('avatarStatus').textContent = 'Camille · GPU 립싱크 연결됨'
+      s.notice = false
+      send(s, 'webrtc_started')
+      tab('Camille · 수업 중')
+      audioReady(s)
+      updateCameraNote(s)
+      controls(s)
+    } else if (w.renewing) {
+      w.renewing = false
+      receive(s, { type: 'status', message: 'GPT 음성을 다시 연결했어요. 최근 대화를 이어갈 수 있어요.' })
+    }
+    return
+  }
+  if (!s.rate) return
+  if (event.type === 'session.input_transcript.delta') {
+    if (typeof event.delta !== 'string' || !event.delta) return
+    w.suppressed = false
+    clearTimeout(w.suppressTimer)
+    if (w.heard.length < 6000) w.heard += event.delta
+    receive(s, { type: 'caption', role: 'user', text: event.delta })
+    return
+  }
+  if (event.type === 'session.output_transcript.delta') {
+    if (w.suppressed || typeof event.delta !== 'string' || !event.delta) return
+    w.tutorChars += event.delta.length
+    if (w.tutorChars > 6000) return stop('음성 자막 길이가 한도를 넘었어요.')
+    w.said += event.delta
+    receive(s, { type: 'caption', role: 'tutor', text: event.delta })
+    return
+  }
+  if (event.type === 'response.event') {
+    const inner = event.event
+    if (!inner || typeof inner !== 'object') return
+    if (inner.type === 'response.output_item.done' && inner.item) {
+      handleOaiFunctionCall(s, inner.item)
+      const links = oaiLinksFor([inner.item])
+      if (links.length && !w.suppressed) receive(s, { type: 'sources', links })
+      return
+    }
+    if (inner.type === 'response.completed' && Array.isArray(inner.response?.output)) {
+      for (const item of inner.response.output) handleOaiFunctionCall(s, item)
+      const links = oaiLinksFor(inner.response.output)
+      if (links.length && !w.suppressed) receive(s, { type: 'sources', links })
+    }
+  }
+}
+
+async function openWebRTC(s, init) {
+  const w = s?.webrtc
+  if (active !== s || !w) return
+  w.token = init.token || w.token
+  w.closing = false
+  if (init.gpu === false) s.gpu = false
+  try {
+    const pc = new RTCPeerConnection()
+    w.pc = pc
+    const audioTx = pc.addTransceiver(s.track || 'audio', { direction: 'sendrecv' })
+    w.audioSender = audioTx.sender
+    // Pre-allocate a sendonly video transceiver with H.264 preference so camera
+    // and screen share attach later via replaceTrack() without renegotiation.
+    const videoTx = pc.addTransceiver('video', { direction: 'sendonly' })
+    if (typeof videoTx.setCodecPreferences === 'function' &&
+        typeof globalThis.RTCRtpSender?.getCapabilities === 'function') {
+      try {
+        const caps = RTCRtpSender.getCapabilities('video')
+        if (caps?.codecs?.length) {
+          const h264 = caps.codecs.filter(c => /\/h264$/i.test(c.mimeType))
+          const rest = caps.codecs.filter(c => !/\/h264$/i.test(c.mimeType))
+          if (h264.length) videoTx.setCodecPreferences([...h264, ...rest])
+        }
+      } catch { /* Codec preference is optional. */ }
+    }
+    w.videoTx = videoTx
+    w.videoSender = videoTx.sender
+    const dc = pc.createDataChannel('oai-events')
+    w.dc = dc
+    dc.onmessage = ({ data }) => {
+      if (active !== s || s.webrtc?.dc !== dc) return
+      let event
+      try { event = JSON.parse(typeof data === 'string' ? data : new TextDecoder().decode(data)) }
+      catch { return }
+      handleOaiEvent(s, event)
+    }
+    dc.onerror = () => {
+      if (active !== s || s.webrtc?.dc !== dc || w.closing) return
+      if (!s.rate) fallbackFromWebRTC(s)
+      else detach(true)
+    }
+    dc.onclose = () => {
+      if (active !== s || s.webrtc?.dc !== dc || w.closing) return
+      if (!s.rate) fallbackFromWebRTC(s)
+      else if (!w.renewing) detach(true)
+    }
+    pc.ontrack = event => {
+      if (active !== s || s.webrtc?.pc !== pc) return
+      if (event.track && event.track.kind !== 'audio') return
+      const stream = event.streams?.[0] || (event.track ? new MediaStream([event.track]) : null)
+      if (stream) void attachRemoteAudio(s, stream)
+    }
+    const onStateChange = () => {
+      if (active !== s || s.webrtc?.pc !== pc || w.closing) return
+      const state = pc.connectionState || pc.iceConnectionState
+      if (state === 'failed') {
+        if (!s.rate) fallbackFromWebRTC(s)
+        else detach(true)
+      }
+    }
+    pc.onconnectionstatechange = onStateChange
+    pc.oniceconnectionstatechange = onStateChange
+
+    const offer = await pc.createOffer()
+    if (active !== s || s.webrtc?.pc !== pc) return
+    await pc.setLocalDescription(offer)
+    await waitForIceGathering(pc, 2000)
+    if (active !== s || s.webrtc?.pc !== pc) return
+    const localSdp = pc.localDescription?.sdp || offer.sdp
+    const response = await fetch('/api/live/webrtc', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sdp: localSdp, token: w.token }),
+    })
+    if (active !== s || s.webrtc?.pc !== pc) return
+    const payload = await response.json().catch(() => null)
+    if (!response.ok || !payload?.sdp || !payload?.sessionId) {
+      const code = payload?.error
+      if (response.status === 401 || response.status === 402 || response.status === 403 ||
+          response.status === 429 || code === 'daily_cap' || code === 'credit_balance_exhausted') {
+        return stop(payload?.message || '수업을 시작하지 못했어요. 사용량과 계정 설정을 확인해 주세요.')
+      }
+      if (!s.rate) return fallbackFromWebRTC(s)
+      return stop(payload?.message || 'WebRTC 연결을 갱신하지 못했어요.')
+    }
+    w.sessionId = payload.sessionId || ''
+    if (Number.isFinite(payload.remainingSeconds) && payload.remainingSeconds > 0) {
+      clearTimeout(w.capTimer)
+      w.capTimer = setTimeout(() => {
+        if (active === s && s.webrtc === w) {
+          stop('오늘 API 수업 상한에 닿아 수업을 마쳤어요. 나머지는 구독 음성으로 이어가세요.')
+        }
+      }, payload.remainingSeconds * 1000)
+    }
+    await pc.setRemoteDescription({ type: 'answer', sdp: payload.sdp })
+    // Re-attach an already-active camera or screen track after session renewal.
+    if (s.camera?.enabled && s.camera.track && w.videoSender) {
+      await w.videoSender.replaceTrack(s.camera.track)
+    }
+  } catch {
+    if (active !== s || s.webrtc !== w || w.closing) return
+    if (!s.rate) fallbackFromWebRTC(s)
+    else stop('WebRTC 연결을 준비하지 못했어요.')
+  }
+}
+
 function controls(s) {
-  const playing = s.sources.size > 0
+  const playing = isSpeaking(s)
   if (s.check) {
     $('cut').hidden = true
-    $('talk').disabled = $('camera').disabled = $('repeat').disabled = $('speed').disabled = true
+    $('talk').disabled = $('camera').disabled = $('share').disabled = $('repeat').disabled = $('speed').disabled = true
+    $('share').hidden = true
     $('talk').textContent = '마이크 꺼짐'
     if (s.rate) status(playing ? '점검 · 응답 재생 중' : s.muted ? '점검 · 응답 대기 중' : '점검 · 합성 음성 전송 중')
     return
   }
+  const hasVideo = s.provider === 'gemini' || !!s.webrtc
+  const hasShare = !!s.webrtc && canDisplayMedia()
   $('cut').hidden = !playing && !s.thinking && !s.turn
   $('cutLabel').textContent = s.thinking ? '답변 취소' : '말 끊기'
   $('talk').disabled = !s.rate || s.asking
-  $('camera').disabled = !s.rate || s.provider === 'openai'
+  $('camera').disabled = !s.rate || !hasVideo
+  $('share').hidden = !hasShare
+  $('share').disabled = !s.rate || !hasShare
   $('talk').textContent = s.muted ? '마이크 켜기' : '음소거'
   $('talk').classList.toggle('muted', s.muted)
   $('repeat').disabled = playing || s.turn || s.thinking || !s.chunks.length
@@ -969,18 +1508,31 @@ function send(s, type, fields) {
   s.ws.send(JSON.stringify({type, ...fields}))
 }
 
+function updateCameraNote(s, message) {
+  const base = s.provider === 'gemini'
+    ? '카메라를 켜면 Google에 초당 최대 한 장을 보내요.'
+    : s.webrtc
+      ? '카메라·화면 공유는 기본 꺼짐이며, 켜면 영상이 OpenAI로 직접 전송돼요. (영상 공유 중 분당 $0.07)'
+      : '음성 전용 모드예요. 카메라는 WebRTC 연결이나 Gemini 4 Live에서 켤 수 있어요.'
+  $('cameraNote').textContent = (message ? message + ' ' : '') + base
+}
+
 function cameraOff(s, message) {
   const camera = s.camera
   s.camera = null
   clearInterval(camera?.timer)
   camera?.stream?.getTracks().forEach(track => track.stop())
+  if (s.webrtc?.videoSender && (camera?.enabled || camera?.attached)) {
+    try { Promise.resolve(s.webrtc.videoSender.replaceTrack(null)).catch(() => {}) } catch {}
+  }
   $('selfView').srcObject = null
   $('selfView').hidden = true
+  $('selfView').classList.remove('screen')
   $('camera').textContent = '카메라 켜기'
   $('camera').classList.remove('sharing')
-  $('cameraNote').textContent = (message ? message + ' ' : '') + (s.provider === 'gemini'
-    ? '카메라를 켜면 Google에 초당 최대 한 장을 보내요.'
-    : 'GPT-Live-1.2는 음성 전용이에요. 카메라는 Gemini 4 Live에서 켤 수 있어요.')
+  $('share').textContent = '화면 공유'
+  $('share').classList.remove('sharing')
+  updateCameraNote(s, message)
   if (camera?.enabled) send(s, 'camera', {enabled:false})
 }
 
@@ -1004,9 +1556,10 @@ function shareFrame(s) {
 
 $('camera').onclick = async () => {
   const s = active
-  if (!s?.rate || s.check || s.provider === 'openai') return
-  if (s.camera) return cameraOff(s)
-  const camera = s.camera = {}
+  if (!s?.rate || s.check || (s.provider === 'openai' && !s.webrtc)) return
+  if (s.camera?.kind === 'camera') return cameraOff(s)
+  if (s.camera) cameraOff(s)
+  const camera = s.camera = { kind: 'camera' }
   const view = $('selfView')
   $('camera').textContent = '요청 취소'
   $('cameraNote').textContent = '카메라 권한 확인 중'
@@ -1020,20 +1573,68 @@ $('camera').onclick = async () => {
     camera.track.onended = () => {
       if (s.camera === camera) cameraOff(s, '카메라 연결이 끊겼어요. 음성으로 계속할 수 있어요.')
     }
+    if (s.webrtc) {
+      if (!s.webrtc.videoSender) throw Error('no_video_sender')
+      await s.webrtc.videoSender.replaceTrack(camera.track)
+      camera.attached = true
+      if (s.camera !== camera) return cameraOff(s)
+    }
+    view.classList.remove('screen')
     view.srcObject = stream
     view.hidden = false
     await view.play()
     if (s.camera !== camera) return
-    camera.canvas = document.createElement('canvas')
     camera.enabled = true
     $('camera').textContent = '카메라 끄기'
     $('camera').classList.toggle('sharing', true)
+    if (s.webrtc) {
+      $('cameraNote').textContent = 'OpenAI에 카메라 영상 공유 중 (분당 $0.07) · 음소거해도 계속돼요.'
+      send(s, 'camera', {enabled:true})
+      return
+    }
+    camera.canvas = document.createElement('canvas')
     $('cameraNote').textContent = 'Google에 영상 공유 중 · 음소거해도 계속돼요.'
     send(s, 'camera', {enabled:true})
     shareFrame(s)
     if (s.camera === camera) camera.timer = setInterval(() => shareFrame(s), 1050)
   } catch {
     if (s.camera === camera) cameraOff(s, '카메라 권한과 기기를 확인하세요. 음성으로 계속할 수 있어요.')
+  }
+}
+
+$('share').onclick = async () => {
+  const s = active
+  if (!s?.rate || s.check || !s.webrtc || !canDisplayMedia()) return
+  if (s.camera?.kind === 'screen') return cameraOff(s)
+  if (s.camera) cameraOff(s)
+  const camera = s.camera = { kind: 'screen' }
+  const view = $('selfView')
+  $('share').textContent = '요청 취소'
+  $('cameraNote').textContent = '공유할 화면을 선택해 주세요.'
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
+    if (s.camera !== camera) return stream.getTracks().forEach(track => track.stop())
+    camera.stream = stream
+    camera.track = stream.getVideoTracks()[0]
+    if (!camera.track || !s.webrtc?.videoSender) throw Error('no_screen_track')
+    camera.track.onended = () => {
+      if (s.camera === camera) cameraOff(s, '화면 공유가 끝났어요. 음성으로 계속할 수 있어요.')
+    }
+    await s.webrtc.videoSender.replaceTrack(camera.track)
+    camera.attached = true
+    if (s.camera !== camera) return cameraOff(s)
+    view.classList.toggle('screen', true)
+    view.srcObject = stream
+    view.hidden = false
+    await view.play()
+    if (s.camera !== camera) return
+    camera.enabled = true
+    $('share').textContent = '공유 중지'
+    $('share').classList.toggle('sharing', true)
+    $('cameraNote').textContent = 'OpenAI에 화면 공유 중 (분당 $0.07) · 음소거해도 계속돼요.'
+    send(s, 'camera', {enabled:true})
+  } catch {
+    if (s.camera === camera) cameraOff(s, '화면 공유를 시작하지 못했어요. 음성으로 계속할 수 있어요.')
   }
 }
 
@@ -1093,7 +1694,7 @@ function interrupt(s) {
   // Dropping a waveform mid-sample is a step, and a step is a click. Fade the
   // tail out over 80 ms, then let the gain back for whatever plays next.
   const at = s.ctx?.currentTime, gain = s.playback?.gain
-  const fade = !!gain && s.sources.size > 0 && Number.isFinite(at)
+  const fade = !!gain && isSpeaking(s) && Number.isFinite(at)
   for (const src of s.sources) {
     src.onended = null
     if (!fade) src.stop()
@@ -1105,6 +1706,7 @@ function interrupt(s) {
     gain.setTargetAtTime(1, at + .09, .01)
   }
   s.sources.clear()
+  s.remoteSpeaking = false
   clearVideo(s)
   s.chunks.length = 0
   s.stretch = null
@@ -1133,22 +1735,38 @@ $('cut').onclick = () => {
     s.thinking = false
     return interrupt(s)
   }
-  if (!s?.sources.size && !s?.turn) return
+  if (!isSpeaking(s) && !s?.turn) return
   cutReply(s)
 }
 
 function cutReply(s) {
   if (!s.replay && s.turn) {
-    send(s, 'interrupt')
-    s.skipTurn = true
+    if (s.webrtc) {
+      const w = s.webrtc
+      clearTimeout(w.suppressTimer)
+      clearTimeout(w.quietTimer)
+      w.suppressed = true
+      w.tapBatch.length = 0
+      w.tapQuietBytes = 0
+      w.suppressTimer = setTimeout(() => { if (s.webrtc === w) w.suppressed = false }, 600)
+      dcSend(s, { type: 'session.instructions.append', delegation_id: null, content: 'Stop speaking now.' })
+      send(s, 'lipsync_reset')
+      finishWebRTCTurn(s, false)
+    } else {
+      send(s, 'interrupt')
+      s.skipTurn = true
+    }
   }
   interrupt(s)
 }
 
 function micPacket(s, data) {
-  if (active !== s || s.muted || !s.rate || s.ws.readyState !== WebSocket.OPEN) return
-  if (s.ws.bufferedAmount > 128000) return s.room ? detach(true) : stop('네트워크가 느려 전송을 중지했어요.')
-  s.ws.send(data)
+  if (active !== s || s.muted || !s.rate) return
+  if (!s.webrtc) {
+    if (s.ws.readyState !== WebSocket.OPEN) return
+    if (s.ws.bufferedAmount > 128000) return s.room ? detach(true) : stop('네트워크가 느려 전송을 중지했어요.')
+    s.ws.send(data)
+  }
   // Continuous PCM preserves the onset while the phone listens for an interruption.
   const samples = new Int16Array(data)
   let energy = 0
@@ -1159,9 +1777,9 @@ function micPacket(s, data) {
   if (speech) s.talkMe += 40
   if (speech) s.voiceAt = performance.now()
   if (speech) s.nudges = 0
-  if (!speech && !s.sources.size) s.noise += .04 * (s.input - s.noise)
+  if (!speech && !isSpeaking(s)) s.noise += .04 * (s.input - s.noise)
   micMeter(s)
-  const overlap = s.sources.size || s.turn
+  const overlap = isSpeaking(s) || s.turn
   s.voiced = speech ? s.voiced + 1 : 0
   s.silence = speech ? 0 : s.silence + 1
   if (!overlap && s.voiced >= 3) s.level = s.level ? .92 * s.level + .08 * s.input : s.input
@@ -1203,6 +1821,11 @@ function micUnavailable(s, message) {
   status(message)
 }
 
+function ensureWorklet(s) {
+  s.workletReady ??= s.ctx.audioWorklet.addModule('./mic.js')
+  return s.workletReady
+}
+
 async function connectMic(s) {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}
@@ -1212,7 +1835,11 @@ async function connectMic(s) {
   s.track = stream.getAudioTracks()[0]
   s.track.enabled = false
   s.track.onended = () => micUnavailable(s, '마이크 연결이 끊겼어요.')
-  await s.ctx.audioWorklet.addModule('./mic.js')
+  if (s.webrtc?.audioSender) {
+    await s.webrtc.audioSender.replaceTrack(s.track)
+    if (active !== s || s.stream !== stream) return
+  }
+  await ensureWorklet(s)
   if (active !== s || s.stream !== stream) return
   s.mic = new AudioWorkletNode(s.ctx, 'mic', {channelCount:1, channelCountMode:'explicit'})
   s.mic.port.onmessage = ({data}) => micPacket(s, data)
@@ -1243,7 +1870,7 @@ function setMuted(s, muted) {
   s.input = 0
   s.track.enabled = !muted
   micMeter(s)
-  send(s, muted ? 'end' : 'start')
+  if (!s.webrtc) send(s, muted ? 'end' : 'start')
   s.mic.port.postMessage(muted ? 'cancel' : 'start')
   controls(s)
 }
@@ -1361,7 +1988,7 @@ function watchVideo(s, start, motion) {
   function wake() {
     if (active !== s || s.replay || document.hidden || (!s.gpu && !scene)) return
     // Give the slowest facial release (4/s) four time constants to settle.
-    if (!s.sources.size && (!s.cue || performance.now() >= (s.cue.until ? s.cue.until+1000 : s.cue.at+1200))) return
+    if (!isSpeaking(s) && (!s.cue || performance.now() >= (s.cue.until ? s.cue.until+1000 : s.cue.at+1200))) return
     if (soundBlocked(s)) {
       s.resumeVideo = wake
       lastWake = undefined
@@ -1397,7 +2024,7 @@ function animate() {
 }
 
 function draw(s, recovered) {
-  const speaking = !!s?.sources.size
+  const speaking = isSpeaking(s)
   // A stalled learner hears one short invitation instead of dead air.
   const quiet = performance.now() - Math.max(s?.voiceAt ?? 0, s?.lastTurnAt ?? 0, s?.started ?? 0)
   // A new lesson opens with one short hello instead of an empty screen.
@@ -1407,12 +2034,14 @@ function draw(s, recovered) {
     s.greets = (s.greets ?? 0) + 1
     s.greetAt = performance.now()
     s.lastTurnAt = performance.now()
-    send(s, 'nudge', { greeting: true })
+    if (s.webrtc) dcSend(s, { type: 'session.instructions.append', delegation_id: null, content: OAI_GREETING })
+    else send(s, 'nudge', { greeting: true })
   }
   if (s && !s.check && s.rate && !s.muted && !s.thinking && !speaking && (s.nudges ?? 0) < 2 && quiet > 25000) {
     s.nudges = (s.nudges ?? 0) + 1
     s.lastTurnAt = performance.now()
-    send(s, 'nudge')
+    if (s.webrtc) dcSend(s, { type: 'session.instructions.append', delegation_id: null, content: OAI_INVITATION })
+    else send(s, 'nudge')
   }
   let volume = 0, vowel = .4, bright = .4, voiced = 1
   if (speaking) {
@@ -1643,11 +2272,18 @@ function receive(s, msg) {
       } else status(msg.message)
       if (msg.gpu === false) {
         s.gpu = false
+        if (s.webrtc?.delay) s.webrtc.delay.delayTime.value = 0
         clearVideo(s)
       }
       break
     case 'error':
       stop(msg.message || '대화 연결에 실패했어요.')
+      break
+    case 'webrtc_init':
+      if (!s.webrtc) s.webrtc = createWebRTCState()
+      void openWebRTC(s, msg)
+      break
+    case 'webrtc_ready':
       break
     case 'ready': {
       if (s.timer || (s.gpu && !msg.gpu) || ![16000,24000].includes(msg.rate)) throw Error()
@@ -1741,11 +2377,12 @@ function receive(s, msg) {
     }
     case 'frames': {
       const start = s.anchors.get(msg.id)
-      if (start == null || msg.fps !== 25 || !s.sources.size) break
+      if (start == null || msg.fps !== 25 || !isSpeaking(s)) break
       s.anchors.delete(msg.id)
       s.timedFrames += msg.frames.length
+      const rateScale = s.webrtc ? 1 : speed
       msg.frames.forEach((packed, i) => {
-        const at = start + i / (msg.fps * speed)
+        const at = start + i / (msg.fps * rateScale)
         if (at >= now - maxFrameLag) s.video.push({ at, data:Uint8Array.from(atob(packed), c => c.charCodeAt(0)) })
         else s.lateFrames++
       })
@@ -1755,7 +2392,7 @@ function receive(s, msg) {
     case 'end':
       s.turns = (s.turns || 0) + 1
       s.stretch = null
-      if (!s.sources.size) clearOverlap(s)
+      if (!isSpeaking(s)) clearOverlap(s)
       s.nextUser = s.nextTutor = !!$('tutor').textContent
       s.skipTurn = s.turn = false
       s.lastTurnAt = performance.now()
@@ -1971,8 +2608,11 @@ async function start(saved, file) {
   const gpu = !!saved?.room || $('gpu').checked
   // A one-shot check has no resumable room. Socket loss also ends GPU use.
   const room = saved?.room || (gpu && !file ? crypto.randomUUID() : null)
+  const provider = saved?.provider || choice().value
+  const useWebRTC = provider === 'openai' && !file && typeof globalThis.RTCPeerConnection === 'function'
   const s = active = {
-    provider:saved?.provider || choice().value, room,
+    provider, room,
+    webrtc: useWebRTC ? createWebRTCState() : null, remoteSpeaking: false,
     attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started, since:saved?.since, phrases:saved?.phrases,
     gpu, check:file ? {gpu, makeClip, gestures:new Set(), expressions:new Map(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
     muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
@@ -2031,6 +2671,7 @@ async function start(saved, file) {
     url.searchParams.set('continuous', '1')
     url.searchParams.set('level', level())
     url.searchParams.set('memory', $('keepTalk').checked ? '1' : '0')
+    if (s.webrtc) url.searchParams.set('transport', 'webrtc')
     try { localStorage.setItem(levelKey, level()) } catch { /* Storage is optional. */ }
     if (room) url.searchParams.set('room', room)
     if (saved) url.searchParams.set('resume', '1')

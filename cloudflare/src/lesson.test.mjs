@@ -741,3 +741,119 @@ test("starting a non-GPU lesson releases an idle warm GPU", async t => {
   phone.push("stop");
   await h.drain();
 });
+
+test("Lesson DO gates POST /api/live/webrtc by active session, owner sub, token, daily cap, and supports WS fallback", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+  const kvStore = new Map();
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date(Date.now()));
+  kvStore.set("usage:v1:" + today, JSON.stringify({ voiceSeconds: 1740, writing: 0 })); // 60s left
+
+  const storage = {
+    kv: { get: () => [], put: () => {} },
+    transaction: fn => fn(storage),
+    get: async () => undefined,
+    put: async () => {},
+    delete: async () => {},
+    setAlarm: async () => {},
+    deleteAlarm: async () => {},
+    getAlarm: async () => null,
+  };
+  const tasks = [];
+  const env = {
+    OPENAI_API_KEY: "sk-owner-secret",
+    KV: {
+      get: async k => kvStore.get(k) ?? null,
+      put: async (k, v) => kvStore.set(k, v),
+      delete: async k => kvStore.delete(k),
+    },
+  };
+  const lesson = new Lesson({ storage, waitUntil: p => tasks.push(p) }, env);
+  const drain = async () => { while (tasks.length) await tasks.shift(); };
+  const upstreamCalls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    upstreamCalls.push({ url, method: init.method, auth: init.headers?.Authorization });
+    if (init.method === "POST") {
+      return Response.json({
+        session: { id: "live_do_1" },
+        transport: { type: "webrtc", sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" },
+      }, { status: 201 });
+    }
+    return new Response(null, { status: 204 });
+  });
+  globalThis.WebSocketPair = class {
+    constructor() {
+      const socket = Object.assign(new EventTarget(), {
+        readyState: 1, sent: [], accept() {}, close() { this.readyState = 3; },
+        send(value) { this.sent.push(JSON.parse(value)); },
+        push(obj) { this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(obj) })); },
+      });
+      return [socket, socket];
+    }
+  };
+  t.after(() => { delete globalThis.WebSocketPair; });
+  const RealResponse = Response;
+  t.mock.method(globalThis, "Response", function (body, init) {
+    if (init?.status === 101) return init;
+    return new RealResponse(body, init);
+  });
+
+  const postSdp = (body, sub = "owner") => lesson.fetch(new Request("https://example.test/api/live/webrtc", {
+    method: "POST",
+    headers: { "x-lesson-sub": sub, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }));
+
+  // No active session -> 409.
+  assert.equal((await postSdp({ sdp: "v=0\r\n", token: "any" })).status, 409);
+
+  // Open WebRTC control socket.
+  const phone = (await lesson.fetch(new Request(
+    "https://example.test/api/live?gpu=0&continuous=1&provider=openai&transport=webrtc&level=b1",
+    { headers: { "x-lesson-sub": "owner" } },
+  ))).webSocket;
+  await drain();
+  const initMsg = phone.sent.find(e => e.type === "webrtc_init");
+  assert.ok(initMsg?.token);
+  assert.equal(initMsg.remainingSeconds, 60);
+
+  // Wrong owner or wrong token is refused before reaching OpenAI.
+  assert.equal((await postSdp({ sdp: "v=0\r\n", token: initMsg.token }, "other")).status, 403);
+  assert.equal((await postSdp({ sdp: "v=0\r\n", token: "wrong-token" }, "owner")).status, 403);
+  assert.equal(upstreamCalls.length, 0);
+
+  // Valid owner + token relays SDP to OpenAI and never leaks the API key.
+  const ok = await postSdp({ sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n", token: initMsg.token }, "owner");
+  assert.equal(ok.status, 200);
+  const answerText = await ok.text();
+  assert.doesNotMatch(answerText, /sk-owner-secret/);
+  const answer = JSON.parse(answerText);
+  assert.equal(answer.sessionId, "live_do_1");
+  assert.equal(answer.remainingSeconds, 60);
+  assert.equal(upstreamCalls[0].auth, "Bearer sk-owner-secret");
+
+  // Mid-session daily cap expiry ends the lesson, emits daily_cap, and calls DELETE server-side.
+  t.mock.timers.tick(60000);
+  await drain();
+  assert.equal(phone.sent.at(-1).type, "error");
+  assert.equal(phone.sent.at(-1).code, "daily_cap");
+  assert.equal(upstreamCalls.at(-1).method, "DELETE");
+  assert.match(upstreamCalls.at(-1).url, /\/live_do_1$/);
+  assert.equal(lesson.busy, false);
+
+  // Reset budget and verify pre-start fallback_ws switches cleanly to WS voice on the same socket.
+  kvStore.set("usage:v1:" + today, JSON.stringify({ voiceSeconds: 0, writing: 0 }));
+  const phone2 = (await lesson.fetch(new Request(
+    "https://example.test/api/live?gpu=0&continuous=1&provider=openai&transport=webrtc",
+    { headers: { "x-lesson-sub": "owner" } },
+  ))).webSocket;
+  await drain();
+  assert.ok(phone2.sent.some(e => e.type === "webrtc_init"));
+  phone2.push({ type: "fallback_ws" });
+  await drain();
+  assert.ok(phone2.sent.some(e => e.type === "ready"));
+  phone2.push({ type: "stop" });
+  await drain();
+  assert.equal(lesson.busy, false);
+});

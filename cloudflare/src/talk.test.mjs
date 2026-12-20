@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { talk } from "./talk.js";
+import { talk, talkWebRTC } from "./talk.js";
 
 async function connect(t, renderer, provider = "gemini", continuous = false, extra, learner = "learner-a", remember = false) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
@@ -537,4 +537,220 @@ test("with the record switch off nothing is read back or kept", async t => {
   t.mock.timers.tick(1500);
   await tick();
   assert.deepEqual(stored, []);
+});
+
+test("talkWebRTC enforces daily cap before negotiation and cuts off mid-session with server-side DELETE", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+  const kvStore = new Map();
+  const KV = {
+    get: async key => kvStore.get(key) ?? null,
+    put: async (key, value) => kvStore.set(key, value),
+    delete: async key => kvStore.delete(key),
+  };
+  const makeClient = () => Object.assign(new EventTarget(), {
+    readyState: 1, sent: [], accept() {},
+    close() { this.readyState = 3; },
+    send(value) { this.sent.push(JSON.parse(value)); },
+    push(value) { this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(value) })); },
+  });
+
+  // 1. Exhausted daily cap refuses before sending webrtc_init or calling OpenAI.
+  const fetchCalls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    fetchCalls.push({ url, method: init.method });
+    return Response.json({
+      session: { id: "live_cap_1" },
+      transport: { type: "webrtc", sdp: "v=0\r\na=answer\r\n" },
+    }, { status: 201 });
+  });
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date(Date.now()));
+  kvStore.set("usage:v1:" + today, JSON.stringify({ voiceSeconds: 1800, writing: 0 }));
+
+  const c1 = makeClient();
+  const finish1 = t.mock.fn(() => c1.close());
+  const h1 = await talkWebRTC(c1, { OPENAI_API_KEY: "sk-test", KV }, null, finish1, undefined, "b1", "owner", false);
+  t.after(h1.cleanup);
+  assert.equal(finish1.mock.callCount(), 1);
+  assert.equal(c1.sent.at(-1).type, "error");
+  assert.equal(c1.sent.at(-1).code, "daily_cap");
+  assert.equal(fetchCalls.length, 0);
+
+  // 2. Remaining 90s: negotiate succeeds, then timer fires at 90s -> error + DELETE + usage recorded.
+  kvStore.set("usage:v1:" + today, JSON.stringify({ voiceSeconds: 1710, writing: 0 }));
+  const c2 = makeClient();
+  const finish2 = t.mock.fn(() => c2.close());
+  const h2 = await talkWebRTC(c2, { OPENAI_API_KEY: "sk-test", KV }, null, finish2, undefined, "b1", "owner", false);
+  t.after(h2.cleanup);
+  assert.equal(c2.sent[0].type, "webrtc_init");
+  assert.equal(c2.sent[0].remainingSeconds, 90);
+  const answer = await h2.negotiate("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n");
+  assert.equal(answer.sessionId, "live_cap_1");
+  assert.equal(answer.remainingSeconds, 90);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].method, "POST");
+
+  t.mock.timers.tick(89999);
+  assert.equal(finish2.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(finish2.mock.callCount(), 1);
+  assert.equal(c2.sent.at(-1).type, "error");
+  assert.equal(c2.sent.at(-1).code, "daily_cap");
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[1].method, "DELETE");
+  assert.match(fetchCalls[1].url, /\/live_cap_1$/);
+  const updated = JSON.parse(kvStore.get("usage:v1:" + today));
+  assert.equal(updated.voiceSeconds, 1800);
+});
+
+test("talkWebRTC drives Colab GPU lipsync, persists opt-in memory, and supports pre-start WS fallback", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+  const kvStore = new Map();
+  const KV = {
+    get: async key => kvStore.get(key) ?? null,
+    put: async (key, value) => kvStore.set(key, value),
+    delete: async key => kvStore.delete(key),
+  };
+  const renderCalls = [];
+  const renderer = {
+    async render(pcm, rate, reset) {
+      renderCalls.push([atob(pcm).length, rate, reset]);
+      return ["frame1", "frame2"];
+    },
+  };
+  const client = Object.assign(new EventTarget(), {
+    readyState: 1, sent: [], accept() {},
+    close() { this.readyState = 3; },
+    send(value) { this.sent.push(JSON.parse(value)); },
+    push(value) { this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(value) })); },
+  });
+  const finish = t.mock.fn(() => client.close());
+  const fallback = t.mock.fn();
+  const handle = await talkWebRTC(
+    client, { OPENAI_API_KEY: "sk-test", KV }, renderer, finish, undefined, "a1", "owner", true, fallback,
+  );
+  t.after(handle.cleanup);
+  assert.equal(client.sent[0].type, "webrtc_init");
+  assert.equal(client.sent[0].gpu, true);
+
+  client.push({ type: "webrtc_started" });
+  assert.deepEqual(client.sent.at(-1), { type: "webrtc_ready", gpu: true });
+
+  // Tapped 80 ms PCM batch is rendered on Colab GPU and returned as 25 fps frames.
+  const pcm80 = btoa("a".repeat(2560));
+  client.push({ type: "lipsync", id: 1, data: pcm80, reset: true });
+  await tick();
+  assert.deepEqual(renderCalls, [[2560, 16000, true]]);
+  assert.deepEqual(client.sent.at(-1), { type: "frames", id: 1, frames: ["frame1", "frame2"], fps: 25 });
+
+  // Turn memory is saved when remember=true.
+  client.push({ type: "turn", user: "Bonjour !", assistant: "Salut !" });
+  await tick();
+  assert.deepEqual(JSON.parse(kvStore.get("memory:v2:owner")), [
+    { role: "user", content: "Bonjour !" },
+    { role: "assistant", content: "Salut !" },
+  ]);
+
+  // After webrtc_started, fallback_ws is no longer allowed (cannot reopen session mid-call).
+  client.push({ type: "fallback_ws" });
+  assert.equal(fallback.mock.callCount(), 0);
+  assert.equal(finish.mock.callCount(), 1);
+
+  // Before webrtc_started, fallback_ws invokes onFallback cleanly without calling finish.
+  const c2 = Object.assign(new EventTarget(), {
+    readyState: 1, sent: [], accept() {}, close() { this.readyState = 3; },
+    send(value) { this.sent.push(JSON.parse(value)); },
+    push(value) { this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(value) })); },
+  });
+  const finish2 = t.mock.fn(), fallback2 = t.mock.fn();
+  const h2 = await talkWebRTC(c2, { OPENAI_API_KEY: "sk-test", KV }, renderer, finish2, undefined, "a1", "owner", false, fallback2);
+  t.after(h2.cleanup);
+  c2.push({ type: "fallback_ws" });
+  assert.equal(fallback2.mock.callCount(), 1);
+  assert.equal(finish2.mock.callCount(), 0);
+});
+
+test("talkWebRTC terminates upstream via DELETE and records usage on webrtc_closed, and blocks detached negotiation", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
+  const kvStore = new Map();
+  const KV = {
+    get: async key => kvStore.get(key) ?? null,
+    put: async (key, value) => kvStore.set(key, value),
+    delete: async key => kvStore.delete(key),
+  };
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date(Date.now()));
+  const makeClient = () => Object.assign(new EventTarget(), {
+    readyState: 1, detached: false, sent: [], accept() {},
+    close() { this.readyState = 3; },
+    send(value) { this.sent.push(JSON.parse(value)); },
+    push(value) { this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(value) })); },
+  });
+
+  // 1. Spoofed or real webrtc_closed ALWAYS sends DELETE upstream and records elapsed seconds.
+  const calls = [];
+  let pendingPost = null;
+  let nextId = 1;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url, method: init.method });
+    if (init.method === "POST") {
+      if (pendingPost) return pendingPost.promise;
+      return Response.json({
+        session: { id: "live_sec_" + nextId++ },
+        transport: { type: "webrtc", sdp: "v=0\r\na=answer\r\n" },
+      }, { status: 201 });
+    }
+    return new Response(null, { status: 204 });
+  });
+
+  const c1 = makeClient();
+  const finish1 = t.mock.fn(() => c1.close());
+  const h1 = await talkWebRTC(c1, { OPENAI_API_KEY: "sk-test", KV }, null, finish1, undefined, "a1", "owner", false);
+  t.after(h1.cleanup);
+  const tok1 = c1.sent[0].token;
+  await h1.negotiate("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n");
+  t.mock.timers.tick(45000);
+  c1.push({ type: "webrtc_closed" });
+  await tick();
+  await tick();
+  assert.equal(calls.at(-1).method, "DELETE");
+  assert.match(calls.at(-1).url, /\/live_sec_1$/);
+  assert.equal(JSON.parse(kvStore.get("usage:v1:" + today)).voiceSeconds, 45);
+
+  // 2. Detaching BEFORE negotiation invalidates the token and refuses POST without touching OpenAI.
+  const callsBeforeDetach = calls.length;
+  c1.detached = true;
+  c1.dispatchEvent(new Event("detach"));
+  assert.equal(h1.matchesToken(tok1), false);
+  await assert.rejects(
+    h1.negotiate("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"),
+    err => err.status === 409 && err.code === "session_closed",
+  );
+  assert.equal(calls.length, callsBeforeDetach);
+
+  // 3. Reattaching issues a fresh token; detaching DURING in-flight POST invalidates and DELETEs the orphan session.
+  c1.detached = false;
+  await h1.reinit();
+  const tok2 = c1.sent.at(-1).token;
+  assert.notEqual(tok2, tok1);
+  assert.equal(h1.matchesToken(tok2), true);
+
+  pendingPost = Promise.withResolvers();
+  const inFlight = h1.negotiate("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n");
+  await tick();
+  c1.detached = true;
+  c1.dispatchEvent(new Event("detach"));
+  assert.equal(h1.matchesToken(tok2), false);
+  pendingPost.resolve(Response.json({
+    session: { id: "live_orphan_99" },
+    transport: { type: "webrtc", sdp: "v=0\r\na=answer\r\n" },
+  }, { status: 201 }));
+  pendingPost = null;
+  await assert.rejects(inFlight, err => err.status === 409 && err.code === "session_closed");
+  await tick();
+  assert.equal(calls.at(-1).method, "DELETE");
+  assert.match(calls.at(-1).url, /\/live_orphan_99$/);
 });

@@ -1,43 +1,15 @@
 import { upgrade } from "./socket.js";
-import { teacher, levelNote, modes, expressions, gestures, avatarCue } from "./teacher.js";
+import { teacher, levelNote, modes, avatarCue } from "./teacher.js";
 import { tools, handleTools } from "./gemini.js";
+import { describeStatus, recap, openaiSessionConfig } from "./webrtc.js";
+export { describeStatus };
 
 const GEMINI = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const SILENCE = btoa("\0".repeat(2560)); // 80 ms, mono PCM16 at 16 kHz
 const QUIET_BYTES = 1200 * 32; // 1.2 seconds at 16 kHz PCM16
-// A raw HTTP code tells the learner nothing to act on.
-export function describeStatus(status) {
-  if (status === 401 || status === 403) return "음성 모델 키 권한이 거부됐어요. 소유자에게 키 설정을 확인해 달라고 알려 주세요.";
-  if (status === 429) return "음성 모델 사용량 한도에 걸렸어요. 잠시 뒤 다시 시도해 주세요.";
-  if (status === 404) return "음성 모델 주소를 찾지 못했어요. 설정의 모델 이름을 확인해 주세요.";
-  if (status >= 500) return "음성 모델 서버가 잠시 응답하지 않아요. 잠시 뒤 다시 시도해 주세요.";
-  return `음성 연결에 실패했어요 (HTTP ${status}).`;
-}
 
 const GREETING = "The lesson just opened. Greet the learner in one short French sentence and invite them to answer.";
 const INVITATION = "The learner has been quiet. Invite them to keep going in one short sentence.";
-
-const OPENAI_NOTES = `
-
-This call is voice-only with no camera; if asked what you see, say plainly that you cannot see the camera. Handle everyday conversation directly without delegating. Delegate to the backend only when you need an avatar_cue expression or gesture, a web_search lookup, or a complex correction judgment. Never narrate cues, tools, URLs or delegation.`;
-
-const BACKEND_INSTRUCTIONS = "Handle delegated requests briefly for Camille, a French teacher. Only use avatar_cue when a requested or helpful facial expression or hand gesture is needed, web_search for a requested current public fact, or give a concise correction judgment when needed. Keep search queries non-identifying and replies short.";
-
-const avatarCueTool = {
-  type: "function",
-  name: "avatar_cue",
-  strict: true,
-  description: "Show one brief facial expression and hand gesture on the avatar. Use neutral or none for the unused part.",
-  parameters: {
-    type: "object",
-    additionalProperties: false,
-    required: ["expression", "gesture"],
-    properties: {
-      expression: { type: "string", enum: expressions },
-      gesture: { type: "string", enum: gestures },
-    },
-  },
-};
 
 function linksFor(items) {
   const citations = items.filter(x => x?.type === "message").flatMap(x => x.content || [])
@@ -52,18 +24,6 @@ function linksFor(items) {
     if (links.length === 5) break;
   }
   return links;
-}
-
-// Both live providers seed memory from a short recap in the system instruction
-// and append each completed exchange for the next call.
-function recap(seed) {
-  const turns = (Array.isArray(seed) ? seed : [])
-    .filter(turn => turn && typeof turn.content === "string" && turn.content.trim())
-    .slice(-12)
-    .map(turn => (turn.role === "user" ? "Learner: " : "Camille: ") + turn.content.replace(/\s+/g, " ").trim());
-  return turns.length
-    ? `\n\nEarlier calls with this learner, oldest first. Carry on from them and never greet them as new; reuse one expression from them early in the call, and do not claim to remember anything beyond these lines:\n${turns.join("\n")}`
-    : "";
 }
 
 // The browser sends paced 16 kHz PCM. Both providers converse natively.
@@ -473,20 +433,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     if (gpt) {
       return {
         type: "session.start",
-        session: {
-          model: "gpt-live-1.2",
-          store: false,
-          instructions: instructions + OPENAI_NOTES + recap(history),
-          audio: { format: { type: "audio/pcm", rate: 16000 }, output: { voice: "marin" } },
-          delegation: {
-            type: "responses",
-            responses: {
-              model: "gpt-6-luna",
-              instructions: BACKEND_INSTRUCTIONS,
-              tools: [{ type: "web_search" }, avatarCueTool],
-            },
-          },
-        },
+        session: openaiSessionConfig({ level, history, webrtc: false }),
       };
     }
     return {

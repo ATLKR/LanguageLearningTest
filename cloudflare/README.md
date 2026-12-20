@@ -1,9 +1,11 @@
 # french-tutor worker
 
 The deployed app. One Worker at `https://learning.allenlabs.org` serves the
-practice page, the Allen Labs SSO session, the Colab GPU grant, and the voice
-WebSocket (`gpt-live-1.2` native voice with `gpt-6-luna` delegation, or Gemini 4 Live) that drives the avatar,
-and the writing-correction endpoint. Entry point: `index.worker.js`.
+practice page, the Allen Labs SSO session, the Colab GPU grant, the live
+control/media endpoints (`gpt-live-1.2` browser-direct WebRTC audio+video with
+`gpt-6-luna` delegation and WS voice fallback, or Gemini 4 Live over WebSocket)
+that drive the avatar, and the writing-correction endpoint. Entry point:
+`index.worker.js`.
 
 The avatar engine itself is not here. `colab/` runs the face on a Colab GPU and
 this worker only hands out the grant it needs; see [`../colab/README.md`](../colab/README.md).
@@ -16,7 +18,8 @@ this worker only hands out the grant it needs; see [`../colab/README.md`](../col
 | `src/auth.js` | SSO login/callback/logout, signed session cookie, `readSession` |
 | `src/link.js` | Google Colab OAuth (PKCE), sealed link cookie, KV copy of the grant |
 | `src/cache.js` | Delivery of the pinned lipsync weights from R2, gated by a sealed short-lived token |
-| `src/lesson.js` | `Lesson` Durable Object: one live session per owner, memory, resume |
+| `src/lesson.js` | `Lesson` Durable Object: one live session per owner, memory, resume, WebRTC control/lipsync |
+| `src/webrtc.js` | OpenAI `gpt-live-1.2` WebRTC SDP relay (`POST /v1/live/sessions`), session config, server-side termination |
 | `public/` | The practice page (`practice/`), the built face scene (`practice/dist/`) |
 | `src/*.test.mjs` | Test suite |
 
@@ -41,7 +44,8 @@ Everything outside `/healthz`, `/robots.txt`, `/practice/*`, `/auth/*` and
 | `/colab/callback` | GET | Seal the link cookie, store the owner copy in KV |
 | `/api/options` | GET | `{owner,openai,gemini,colab,linked,writing,renewable}`; non-owner gets `owner:false` |
 | `/api/diagnostics` | GET | Runtime report from the Durable Object |
-| `/api/live` | WebSocket | `?provider=openai\|gemini&gpu=0\|1&continuous=0\|1[&level=][&memory=0\|1][&room=][&resume=1]` |
+| `/api/live` | WebSocket | `?provider=openai\|gemini&gpu=0\|1&continuous=0\|1[&level=][&memory=0\|1][&transport=ws\|webrtc][&room=][&resume=1]` |
+| `/api/live/webrtc` | POST | JSON `{sdp,token}`; owner-gated SDP relay to OpenAI `/v1/live/sessions` bound to active DO control session (API key stays server-side) |
 | `/api/live/stop` | POST | `?room=` |
 | `/api/writing` | POST | JSON `{text,topic?,level?}`; TCF writing correction via Astra, owner-only, same Origin guard as the socket; nothing stored server-side |
 | `/api/cache/lips` | GET | Pinned lipsync weights; needs a 3-minute sealed token, not the session |

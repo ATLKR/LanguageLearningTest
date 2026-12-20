@@ -1,4 +1,5 @@
 import { openVoice } from "./voice.js";
+import { createWebRTCSession, closeWebRTCSession, WebRTCError } from "./webrtc.js";
 import { clearMemory, loadMemory, saveMemory } from "./memory.js";
 import { addVoiceSeconds, loadUsage, remainingSeconds } from "./usage.js";
 
@@ -272,4 +273,276 @@ export async function talk(client, env, provider, renderer, finish, continuous =
     stop("음성 서비스를 시작하지 못했어요.");
   }
   return cleanup;
+}
+
+// Control plane for browser-direct OpenAI GPT-Live-1.2 WebRTC sessions:
+// enforces the daily budget cap (pre-check, mid-session cutoff + server-side
+// DELETE, and usage accounting), relays SDP offers without exposing the API
+// key, persists opt-in memory, and drives Colab GPU lipsync from tapped PCM.
+export async function talkWebRTC(client, env, renderer, finish,
+  deliver = event => client.send(JSON.stringify(event)), level = "", learner = "", remember = false,
+  onFallback = null) {
+  let phase = "init", started = false, startedAt = null, recorded = false;
+  let sessionId = "", budgetTimer, negotiating = false, attachGen = 0;
+  let usageWrite = Promise.resolve();
+  let token = crypto.randomUUID();
+  let lastMessage = Date.now(), messages = 0;
+  let generation = 0, rendering = false, lastRendered = 0;
+  const pending = [], history = [];
+
+  function discardFrames() {
+    generation++;
+    pending.length = 0;
+    lastRendered = 0;
+  }
+
+  function recordUsage() {
+    if (startedAt === null || recorded) return usageWrite;
+    recorded = true;
+    const elapsed = (Date.now() - startedAt) / 1000;
+    startedAt = null;
+    usageWrite = usageWrite.then(() => addVoiceSeconds(env, elapsed));
+    return usageWrite;
+  }
+
+  function closeUpstream() {
+    if (!sessionId) return;
+    const id = sessionId;
+    sessionId = "";
+    void closeWebRTCSession(env, id);
+  }
+
+  function cleanup() {
+    if (phase === "closed") return;
+    phase = "closed";
+    attachGen++;
+    token = "";
+    discardFrames();
+    clearTimeout(budgetTimer);
+    recordUsage();
+    closeUpstream();
+    client.removeEventListener("message", receive);
+    client.removeEventListener("detach", suspend);
+  }
+
+  function suspend() {
+    attachGen++;
+    token = "";
+    discardFrames();
+    clearTimeout(budgetTimer);
+    recordUsage();
+    closeUpstream();
+    started = false;
+  }
+
+  function stop(message, code) {
+    if (phase === "closed") return;
+    try {
+      if (message && client.readyState === 1) {
+        deliver(code ? { type: "error", code, message } : { type: "error", message });
+      }
+    } catch {
+      // The client may have disconnected before receiving the error.
+    } finally {
+      cleanup();
+      finish();
+    }
+  }
+
+  function send(event) {
+    if (phase === "closed") return;
+    if (client.readyState !== 1 || client.bufferedAmount > 8 * 1024 * 1024) {
+      return stop("휴대폰 연결이 느려 연습을 종료했어요.");
+    }
+    try { deliver(event); }
+    catch { stop(); }
+  }
+
+  function skipVideo(batch) {
+    return generation !== batch.generation || Date.now() > batch.expires || client.bufferedAmount > 512 * 1024;
+  }
+
+  async function flush() {
+    while (pending.length && skipVideo(pending[0])) pending.shift();
+    if (rendering || !pending.length) return;
+    rendering = true;
+    while (pending.length) {
+      const batch = pending.shift();
+      if (skipVideo(batch)) continue;
+      if (typeof renderer?.render !== "function") {
+        pending.length = 0;
+        break;
+      }
+      try {
+        const frames = await renderer.render(batch.data, 16000, batch.reset || batch.id !== lastRendered + 1);
+        if (skipVideo(batch)) continue;
+        lastRendered = batch.id;
+        send({ type: "frames", id: batch.id, frames, fps: 25 });
+      } catch {
+        discardFrames();
+        renderer = null;
+        send({ type: "status", gpu: false, message: "GPU 연결이 끊겨 기본 립싱크와 음성으로 계속합니다." });
+      }
+    }
+    rendering = false;
+  }
+
+  async function negotiate(sdp) {
+    if (phase === "closed" || client.detached) {
+      throw new WebRTCError("진행 중인 수업이 없어요.", 409, "session_closed");
+    }
+    if (negotiating) throw new WebRTCError("이미 연결을 준비하고 있어요.", 409, "negotiation_in_progress");
+    negotiating = true;
+    const myGen = attachGen;
+    try {
+      await usageWrite;
+      const usage = await loadUsage(env);
+      if (phase === "closed" || client.detached || attachGen !== myGen) {
+        throw new WebRTCError("수업이 이미 종료됐어요.", 409, "session_closed");
+      }
+      const elapsed = startedAt !== null ? Math.ceil((Date.now() - startedAt) / 1000) : 0;
+      const remaining = Math.max(0, remainingSeconds(usage) - elapsed);
+      if (remaining <= 0) {
+        stop("오늘 API 수업 상한 " + Math.round(usage.capSeconds / 60) +
+          "분을 다 썼어요. 나머지는 구독 음성으로 이어가세요.", "daily_cap");
+        throw new WebRTCError("오늘 API 수업 상한 " + Math.round(usage.capSeconds / 60) +
+          "분을 다 썼어요. 나머지는 구독 음성으로 이어가세요.", 429, "daily_cap");
+      }
+      const created = await createWebRTCSession(env, { sdp, level, history });
+      if (phase === "closed" || client.detached || attachGen !== myGen) {
+        void closeWebRTCSession(env, created.sessionId);
+        throw new WebRTCError("수업이 이미 종료됐어요.", 409, "session_closed");
+      }
+      if (sessionId && sessionId !== created.sessionId) {
+        const prior = sessionId;
+        void closeWebRTCSession(env, prior);
+      }
+      sessionId = created.sessionId;
+      if (startedAt === null) {
+        startedAt = Date.now();
+        recorded = false;
+        clearTimeout(budgetTimer);
+        budgetTimer = setTimeout(() => {
+          stop("오늘 API 수업 상한 " + Math.round(usage.capSeconds / 60) +
+            "분에 닿아 수업을 마쳤어요. 나머지는 구독 음성으로 이어가세요.", "daily_cap");
+        }, remaining * 1000);
+        budgetTimer.unref?.();
+      }
+      phase = "active";
+      return { sdp: created.sdp, sessionId: created.sessionId, remainingSeconds: remaining };
+    } finally {
+      negotiating = false;
+    }
+  }
+
+  async function reinit() {
+    if (phase === "closed" || client.detached) return;
+    await usageWrite;
+    if (phase === "closed" || client.detached) return;
+    const usage = await loadUsage(env);
+    if (phase === "closed" || client.detached) return;
+    const remaining = remainingSeconds(usage);
+    if (remaining <= 0) {
+      return stop("오늘 API 수업 상한 " + Math.round(usage.capSeconds / 60) +
+        "분을 다 썼어요. 나머지는 구독 음성으로 이어가세요.", "daily_cap");
+    }
+    token = crypto.randomUUID();
+    started = false;
+    send({ type: "webrtc_init", token, gpu: !!renderer?.render, remainingSeconds: remaining });
+  }
+
+  function receive({ data }) {
+    if (phase === "closed") return;
+    const received = Date.now();
+    messages = Math.max(0, messages - (received - lastMessage) * .04) + 1;
+    lastMessage = received;
+    if (messages > 100) return stop("음성 전송 속도 제한을 넘었어요.");
+    if (typeof data !== "string" || data.length > 65600) {
+      return stop("대화 요청을 읽을 수 없어요.");
+    }
+    let message;
+    try { message = JSON.parse(data); }
+    catch { return stop("대화 요청을 읽을 수 없어요."); }
+    const type = message?.type;
+    if (type === "stop") return stop();
+    if (type === "webrtc_started") {
+      if (!started) {
+        started = true;
+        send({ type: "webrtc_ready", gpu: !!renderer?.render });
+      }
+      return;
+    }
+    if (type === "webrtc_closed") {
+      clearTimeout(budgetTimer);
+      recordUsage();
+      closeUpstream();
+      started = false;
+      return;
+    }
+    if (type === "lipsync_reset") return discardFrames();
+    if (type === "lipsync") {
+      const { id, data: pcm, reset } = message;
+      if (!Number.isSafeInteger(id) || id <= 0 || typeof pcm !== "string" ||
+          !pcm.length || pcm.length > 24000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(pcm)) {
+        return;
+      }
+      let bytes;
+      try { bytes = atob(pcm).length; } catch { return; }
+      if (!bytes || bytes % 2 || bytes > 16000) return;
+      if (typeof renderer?.render !== "function") return;
+      while (pending.length && skipVideo(pending[0])) pending.shift();
+      if (pending.length >= 12) pending.pop();
+      pending.push({ id, generation, data: pcm, reset: reset === true, expires: Date.now() + 340 });
+      void flush();
+      return;
+    }
+    if (type === "turn") {
+      if (!remember) return;
+      const clean = text => typeof text === "string" ? text.replace(/\s+/g, " ").trim().slice(0, 400) : "";
+      const user = clean(message.user), assistant = clean(message.assistant);
+      if (user) history.push({ role: "user", content: user });
+      if (assistant) history.push({ role: "assistant", content: assistant });
+      if (history.length > 20) history.splice(0, history.length - 20);
+      if (user || assistant) void saveMemory(env, learner, history);
+      return;
+    }
+    if (type === "camera" && typeof message.enabled === "boolean") return;
+    if (type === "fallback_ws" && !started && typeof onFallback === "function") {
+      cleanup();
+      onFallback();
+      return;
+    }
+    stop("지원하지 않는 대화 요청이에요.");
+  }
+
+  const handle = {
+    cleanup,
+    negotiate,
+    reinit,
+    matchesToken: candidate => phase !== "closed" && !client.detached &&
+      typeof candidate === "string" && !!token && candidate === token,
+  };
+
+  try {
+    const usage = await loadUsage(env);
+    const remaining = remainingSeconds(usage);
+    if (remaining <= 0) {
+      stop("오늘 API 수업 상한 " + Math.round(usage.capSeconds / 60) +
+        "분을 다 썼어요. 나머지는 구독 음성으로 이어가세요.", "daily_cap");
+      return handle;
+    }
+    if (!remember) await clearMemory(env, learner);
+    const seed = remember ? await loadMemory(env, learner) : [];
+    history.push(...seed);
+    if (phase === "closed" || client.readyState !== 1) {
+      cleanup();
+      return handle;
+    }
+    client.addEventListener("message", receive);
+    client.addEventListener("detach", suspend);
+    send({ type: "webrtc_init", token, gpu: !!renderer?.render, remainingSeconds: remaining });
+  } catch {
+    stop("음성 서비스를 시작하지 못했어요.");
+  }
+  return handle;
 }
