@@ -398,44 +398,40 @@ const videoOnly = browser.navigator.mediaDevices.getUserMedia;
 browser.navigator.mediaDevices.getUserMedia = async options => options.video ? videoOnly(options) :
   {getTracks:() => [track], getAudioTracks:() => [track]};
 await ui.begin.onclick();
+assert.equal(ui.lessonMode.hidden, true);
 ws.emit("ready", {rate:16000});
+assert.equal(ui.camera.disabled, true);
 await ui.camera.onclick();
-assert.deepEqual(ws.sent, ["start","camera","video"]);
-assert.equal(ws.last.type, "video");
+assert.deepEqual(ws.sent, ["start"]);
 mic(3200); mic(3200); mic(3200);
-assert.equal(ws.last.type, "speech");
 for (let i=0; i<18; i++) mic(0);
-assert.equal(ws.last.type, "pause");
-ws.emit("thinking", {active:true});
-assert.equal(ui.cut.hidden, false);
-assert.equal(ui.cutLabel.textContent, "답변 취소");
-assert.match(ui.status.textContent, /답변 준비 중/);
+assert.ok(!ws.sent.includes("speech"));
+assert.ok(!ws.sent.includes("pause"));
 const reaction = {expression:"sympathetic", gesture:"none"};
 ws.emit("cue", reaction);
 frame();
 assert.equal(cue.expression,"sympathetic");
-mic(3200); mic(3200); mic(3200);
-frame();
-assert.equal(cue,null);
-ws.emit("cue",reaction);
-frame();
-assert.equal(cue,null);
-ws.emit("thinking",{active:false});
+ws.emit("audio", audio);
+assert.equal(ui.cut.hidden, false);
 assert.equal(ui.cutLabel.textContent, "말 끊기");
-for (let i=0; i<24; i++) mic(0);
-ws.emit("thinking",{active:true});
 ui.cut.onclick();
 assert.equal(ws.last.type, "interrupt");
 assert.equal(ui.cut.hidden, true);
 ws.emit("cue", reaction);
 frame();
 assert.equal(cue,null);
-for (let i=0; i<25; i++) mic(1000);
-for (let i=0; i<50; i++) mic(4500);
-for (let i=0; i<75; i++) mic(1000);
-assert.equal(ws.sent.filter(e => e === "pause").length, 3);
+ws.emit("end");
 await ui.talk.onclick();
+ui.finish.onclick();
+assert.equal(ws.sent.at(-1), "stop");
+
+// Camera denial and cancellation on the Gemini video-capable path.
+provider.value = "gemini";
 ui.startMuted.checked = true;
+await ui.begin.onclick();
+ws.emit("ready", {rate:24000});
+await ui.camera.onclick();
+assert.equal(ws.last.type, "video");
 await ui.camera.onclick();
 capture();
 assert.equal(ws.last.enabled, false);
@@ -451,6 +447,7 @@ await pendingCamera;
 assert.equal(stopped, 3);
 assert.equal(ui.selfView.srcObject, null);
 assert.equal(ws.sent.at(-1), "stop");
+provider.value = "openai";
 
 // A backgrounded lesson must never send stop or start a second GPU.
 const visible = show => { browser.document.hidden = !show; events.visibilitychange(); };
@@ -670,7 +667,7 @@ await ui.refreshStatus.onclick();
 assert.equal(ui.connectionEvents.textContent, "");
 assert.match(ui.connectionState.textContent, /로그인/);
 
-// Short acknowledgments soften the tutor without clearing the reply or opening another Astra turn.
+// Short acknowledgments soften the tutor without clearing the reply.
 browser.AudioContext = AudioContext;
 ui.startMuted.checked = false;
 for (provider.value of ["gemini", "openai"]) {
@@ -683,19 +680,8 @@ for (provider.value of ["gemini", "openai"]) {
   packets(20, 3800);
   packets(26, 0);
   ws.sent.length = 0;
-  if (provider.value === "openai") {
-    ws.emit("cue", {expression:"smile", gesture:"two", withAudio:true});
-    frame();
-    assert.ok(!cue);
-  }
-  const before = performance.now();
   ws.emit("audio", {...audio,id:1});
   const reply = played.at(-1);
-  if (provider.value === "openai") {
-    frame();
-    assert.ok(cue.at >= before + (reply.at - ctx.currentTime) * 1000 - 81);
-    assert.ok(cue.at < performance.now() + (reply.at - ctx.currentTime) * 1000);
-  }
   ctx.currentTime = reply.at + .14;
   ws.emit("frames",{id:1, fps:25, frames:[btoa("a"), btoa("b")]});
   browser.fetch = async () => ({ok:true, json:async () => ({busy:true, phase:"ready", recent:[]})});
@@ -719,7 +705,7 @@ for (provider.value of ["gemini", "openai"]) {
   assert.equal(fade[1][0], 1);
   assert.ok(fade[1][1] > ctx.currentTime);
   assert.equal(ws.sent.at(-1),"interrupt");
-  assert.equal(ws.sent.filter(e => e === "speech").length,provider.value === "openai" ? 1 : 0);
+  assert.equal(ws.sent.filter(e => e === "speech").length,0);
   packets(26,0);
   ctx.currentTime += .4;
   ws.emit("end");
@@ -737,22 +723,20 @@ for (provider.value of ["gemini", "openai"]) {
   assert.ok(played.at(-1).stopped);
   assert.equal(ctx.level,0);
   assert.equal(ws.sent.at(-1),"interrupt");
-  if (provider.value === "gemini") {
-    // Stopping queued audio after end must not interrupt the following turn.
-    ws.emit("end");
-    packets(3,0);
-    ws.emit("audio",audio);
-    ws.emit("end");
-    const queued = played.at(-1);
-    packets(3,6300);
-    assert.ok(queued.stopped);
-    assert.equal(ws.sent.at(-1),"pcm");
-    ws.emit("caption",{role:"tutor",text:"Bonjour"});
-    ws.emit("audio",audio);
-    assert.notEqual(played.at(-1),queued);
-    assert.equal(ui.tutor.textContent,"Bonjour");
-    played.at(-1).onended();
-  }
+  // Stopping queued audio after end must not interrupt the following turn.
+  ws.emit("end");
+  packets(3,0);
+  ws.emit("audio",audio);
+  ws.emit("end");
+  const queued = played.at(-1);
+  packets(3,6300);
+  assert.ok(queued.stopped);
+  assert.equal(ws.sent.at(-1),"pcm");
+  ws.emit("caption",{role:"tutor",text:"Bonjour"});
+  ws.emit("audio",audio);
+  assert.notEqual(played.at(-1),queued);
+  assert.equal(ui.tutor.textContent,"Bonjour");
+  played.at(-1).onended();
   // A learner's syllables can be separated by 80 ms gaps. Keep the onset in the 8-packet pre-roll.
   ws.emit("end");
   packets(20,3800);
@@ -769,9 +753,8 @@ for (provider.value of ["gemini", "openai"]) {
   packets(26,0);
   assert.ok(played.at(-1).stopped);
   assert.equal(ws.sent.filter(e => e === "pcm").length,44);
-  assert.deepEqual(ws.sent.filter(e => e !== "pcm"),
-    provider.value === "openai" ? ["speech","interrupt","pause"] : ["interrupt"]);
-  assert.equal(ws.sent.indexOf(provider.value === "openai" ? "speech" : "interrupt"),8);
+  assert.deepEqual(ws.sent.filter(e => e !== "pcm"),["interrupt"]);
+  assert.equal(ws.sent.indexOf("interrupt"),8);
   // A multi-sentence answer can pause after the last queued buffer.
   ctx.currentTime += .4;
   ws.emit("end");
@@ -882,14 +865,10 @@ for (provider.value of ["gemini","openai"]) {
       ws.emit("interrupt");
     }
   }
-  assert.deepEqual(ws.sent.slice(0,4),["start","camera","video","pcm"]);
+  assert.deepEqual(ws.sent.slice(0, gpt ? 2 : 4), gpt ? ["start","pcm"] : ["start","camera","video","pcm"]);
   assert.equal(ws.sent.filter(t => t === "pcm").length,40);
-  assert.equal(ws.sent.includes("pause"),provider.value === "openai");
+  assert.equal(ws.sent.includes("pause"),false);
   assert.equal(ws.sent.at(-1),"end");
-  if (gpt) {
-    ws.emit("cue",{gesture:"none",expression:"sympathetic"}); // stale before thinking
-    ws.emit("thinking",{active:true});
-  }
   ws.emit("cue",{gesture:"none",expression:"neutral"});
   ws.emit("cue",{gesture:"unexpected",expression:"unexpected"});
   ws.emit("cue",{gesture:"none",expression:"smile"});
@@ -918,9 +897,11 @@ for (provider.value of ["gemini","openai"]) {
     assert.equal(ui.saveReply.href,undefined);
     leading.onended(); // callbacks need not run in playout order
   }
-  assert.match(ui.qualityResult.textContent,/보낸 도형 .*(원|정사각형).*Bonjour.*wave.*재생 완료 분량 0\.(60|73)초.*스피커 출력 지연 제외.*고유 프레임 1.*수신 2.*지연 1/s);
   assert.match(ui.qualityResult.textContent, gpt
-    ? /마지막 음성 감지 → 첫 답변 음성 수신 7441ms · 재생 시작 예상 7661ms.*960ms 후 발화 멈춤 신호 전송 · 전송 6481ms 후 수신 · 재생 대기 220ms.*오디오 시계 2500ms 느림/s
+    ? /GPT-Live-1\.2 · 음성 전용.*Bonjour.*wave.*재생 완료 분량 0\.(60|73)초.*스피커 출력 지연 제외.*고유 프레임 1.*수신 2.*지연 1/s
+    : /보낸 도형 .*(원|정사각형).*Bonjour.*wave.*재생 완료 분량 0\.(60|73)초.*스피커 출력 지연 제외.*고유 프레임 1.*수신 2.*지연 1/s);
+  assert.match(ui.qualityResult.textContent, gpt
+    ? /마지막 음성 감지 → 첫 답변 음성 수신 7441ms · 재생 시작 예상 7661ms.*1440ms 후 입력 종료 신호 전송 · 전송 6001ms 후 수신 · 재생 대기 220ms.*오디오 시계 2500ms 느림/s
     : /마지막 음성 감지 → 첫 답변 음성 수신 1600ms · 재생 시작 예상 1950ms.*1440ms 후 입력 종료 신호 전송 · 전송 160ms 후 수신 · 재생 대기 350ms.*오디오 시계 1600ms 느림/s);
   assert.equal(ui.qualityResult.textContent.split("\n").find(line => line.startsWith("표정 신호")),
     "표정 신호 · smile (첫 답변 음성 수신 " + (gpt ? 5921 : 80) + "ms 전)");
@@ -1119,7 +1100,6 @@ assert.match(ui.qualityResult.textContent,/고유 프레임 2.*수신 46.*지연
     ui.setup.onchange();
     await ui.begin.onclick();
     ws.emit("ready",{gpu:true,rate:16000});
-    if (provider.value==="openai") ws.emit("thinking",{active:true});
     ws.emit("cue",{expression:"smile",gesture:"none"});
     const advance = t => { ms=t; ctx.currentTime=t/1000; fire(); };
     advance(100);
@@ -1230,8 +1210,6 @@ await ui.check.onclick();
 const failedCheck = ws;
 ws.emit("ready",{gpu:false, rate:16000});
 for (let i=0; i<28; i++) packet();
-assert.equal(ws.sent.at(-1),"pause");
-ws.emit("thinking",{active:true});
 ws.emit("cue",{gesture:"none",expression:"smile"});
 for (let i=0; i<40; i++) packet();
 ws.emit("status",{message:"음성 연결 중"});
@@ -1791,3 +1769,91 @@ assert.equal(disk.get("camille.captions"), "0");
 disk.delete("camille.captions");
 vm.runInContext("restoreCaptions()", browser);
 assert.equal(ui.subs.attributes["aria-pressed"], "true");
+
+// Pre-warm on page load when GPU toggle is enabled, status updates, toggle-off and pagehide release.
+{
+  const gpuRequests = [];
+  let pollFn = null;
+  const savedSetTimeout = browser.setTimeout;
+  const savedClearTimeout = browser.clearTimeout;
+  const savedFetch = browser.fetch;
+  browser.setTimeout = (cb, ms) => { if (ms === 3000 || ms === 30000) pollFn = cb; return 42; };
+  browser.clearTimeout = () => {};
+  browser.document.hidden = false;
+  disk.set("camille.gpu", "1");
+  ui.gpu.checked = false;
+  vm.runInContext("restoreGpu()", browser);
+  assert.equal(ui.gpu.checked, true);
+
+  let warmStep = 0;
+  browser.fetch = async (url, opts = {}) => {
+    gpuRequests.push([url, opts.method || "GET", !!opts.keepalive]);
+    if (url === "/api/options") return { ok: true, json: async () => ({ owner: true, openai: true, gemini: true, colab: true, linked: true }) };
+    if (url === "/api/gpu/warm") return { ok: true, json: async () => ({ state: "warming", phase: "gpu", message: "Colab GPU 할당 대기 중" }) };
+    if (url === "/api/gpu/status") {
+      warmStep++;
+      return { ok: true, json: async () => (warmStep === 1
+        ? { state: "ready", phase: null, message: "GPU 준비 완료", warmUntil: Date.now() + 600000 }
+        : { state: "idle", phase: null, message: "", warmUntil: null }) };
+    }
+    return { ok: true };
+  };
+
+  await vm.runInContext("loadOptions()", browser);
+  await new Promise(done => setImmediate(done));
+  assert.deepEqual(gpuRequests, [
+    ["/api/options", "GET", false],
+    ["/api/gpu/warm", "POST", false],
+  ]);
+  assert.equal(ui.gpuStatus.hidden, false);
+  assert.equal(ui.gpuStatus.attributes["data-state"], "warming");
+  assert.match(ui.gpuStatus.textContent, /GPU 준비 중/);
+  assert.match(ui.begin.textContent, /GPU 준비 중/);
+
+  // Polling transitions the status indicator to ready.
+  assert.ok(pollFn);
+  const runPoll = pollFn;
+  pollFn = null;
+  runPoll();
+  await new Promise(done => setImmediate(done));
+  assert.equal(ui.gpuStatus.attributes["data-state"], "ready");
+  assert.match(ui.gpuStatus.textContent, /GPU 준비 완료/);
+  assert.match(ui.begin.textContent, /GPU 준비 완료/);
+
+  // Turning off the GPU toggle persists the choice and sends a release signal.
+  ui.gpu.checked = false;
+  ui.gpu.onchange();
+  assert.equal(disk.get("camille.gpu"), "0");
+  assert.equal(ui.gpuStatus.hidden, true);
+  assert.deepEqual(gpuRequests.at(-1), ["/api/gpu/release", "POST", false]);
+
+  // Turning it back on warms again, and pagehide while idle sends a keepalive release beacon.
+  ui.gpu.checked = true;
+  ui.gpu.onchange();
+  await new Promise(done => setImmediate(done));
+  assert.equal(disk.get("camille.gpu"), "1");
+  assert.equal(gpuRequests.at(-1)[0], "/api/gpu/warm");
+  events.pagehide();
+  assert.deepEqual(gpuRequests.at(-1), ["/api/gpu/release", "POST", true]);
+  assert.equal(ui.gpuStatus.hidden, true);
+
+  // A clean GPU lesson end keeps the warm-ready indicator visible on return to setup,
+  // and pagehide during an active GPU lesson does NOT send /api/gpu/release.
+  ui.gpu.checked = ui.balance.checked = ui.startMuted.checked = true;
+  ui.setup.onchange();
+  await ui.begin.onclick();
+  ws.emit("ready", { rate: 24000, gpu: true });
+  const beforeHide = gpuRequests.length;
+  events.pagehide();
+  assert.equal(gpuRequests.length, beforeHide);
+  events.pageshow();
+  ws.emit("ready", { rate: 24000, gpu: true });
+  ui.finish.onclick();
+  assert.equal(ui.gpuStatus.hidden, false);
+  assert.equal(ui.gpuStatus.attributes["data-state"], "ready");
+  assert.match(ui.gpuStatus.textContent, /GPU 준비 완료/);
+
+  browser.setTimeout = savedSetTimeout;
+  browser.clearTimeout = savedClearTimeout;
+  browser.fetch = savedFetch;
+}

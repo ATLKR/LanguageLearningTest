@@ -15,7 +15,7 @@ const hooks = registerHooks({
         return { close(){},camera(){},interrupt(){},start(){},end(){} };
       }`,
       "./cache.js": "export const cacheAccess=env=>env.cache",
-      "./kernel.js": "export const openRenderer=(connection,status,cache)=>cache.open()",
+      "./kernel.js": "export const openRenderer=(connection,status,cache,onClose)=>cache.open(onClose)",
     }[path];
     if (!stub) return next(path, context);
     return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(stub) };
@@ -333,6 +333,17 @@ for (const mode of ["resume", "detached ready", "renew detached", "expiry", "res
     // The cut phone kept its lesson, so there is nothing left to tear down.
     if (mode === "reply length cut") return;
     assert.equal((await fetch(resume)).status, 410);
+    if (["resume", "detached ready", "renew detached", "undelivered voice start"].includes(mode)) {
+      // A clean stop keeps a healthy GPU warm until GPU_IDLE_MINUTES expires.
+      assert.equal(requests.filter(v => v === "DELETE").length, 0);
+      assert.equal(state()[2], Date.now() + 15 * 60000);
+      for (let i = 0; i < 14; i++) advance();
+      await lesson.alarm();
+      assert.equal(requests.filter(v => v === "DELETE").length, 0);
+      advance();
+      await lesson.alarm();
+      await Promise.all(tasks);
+    }
     assert.deepEqual(state(), [undefined, undefined, undefined]);
     assert.equal(requests.filter(v => v === "POST").length, 1);
     assert.equal(requests.filter(v => v === "DELETE").length, 1);
@@ -417,13 +428,316 @@ async function audioLesson(t, query) {
 
 test("an audio lesson reads memory for the signed-in subject when asked to", async t => {
   const { read, cleared } = await audioLesson(t, "&memory=1");
-  assert.deepEqual(read, ["memory:v2:alice%40example.test"]);
+  // The budget counter is separate from conversation memory and always read.
+  assert.deepEqual(read.filter(key => key.startsWith("memory:")), ["memory:v2:alice%40example.test"]);
   assert.deepEqual(cleared, []);
 });
 
 // No switch, no copy: the default lesson neither reads nor leaves one behind.
 test("a lesson without the record switch reads nothing and clears the copy", async t => {
   const { read, cleared } = await audioLesson(t, "");
-  assert.deepEqual(read, []);
+  assert.deepEqual(read.filter(key => key.startsWith("memory:")), []);
   assert.deepEqual(cleared, ["memory:v2:alice%40example.test"]);
+});
+
+// Shared harness for pre-warm, warm reuse, expiry, release and fallback tests.
+function warmHarness(t, { open, env = {} } = {}) {
+  const spec = { accelerator: "T4", variant: "VARIANT_GPU", shape: "SHAPE_STANDARD" };
+  const json = Response.json.bind(Response);
+  const replies = [];
+  const { lesson, requests, advance, state } = scenario(t, undefined, replies);
+  Object.assign(lesson.env, env);
+  const tasks = [];
+  lesson.ctx.waitUntil = task => tasks.push(task);
+  let openCount = 0;
+  lesson.env.cache = {
+    open(onClose) {
+      openCount++;
+      return open ? open(openCount, onClose) : {
+        alive: () => true,
+        ping: async () => {},
+        close: t.mock.fn(),
+        render: t.mock.fn(async () => [btoa("f")]),
+      };
+    },
+  };
+  const queueBoot = (pending) => {
+    let createdName;
+    replies.push(
+      json({ name: "subscription", tier: "SUBSCRIPTION_TIER_PRO" }),
+      json({ runtimeSpecs: [{ key: spec, eligible: true }] }),
+      url => {
+        createdName = "runtimes/" + url.searchParams.get("runtimeId");
+        const runtime = {
+          name: createdName, runtimeSpec: spec, version: "2026.07",
+          connectionInfo: { url: "https://example.test/", token: "example", expireTime: new Date(Date.now() + 3600000).toISOString() },
+        };
+        if (pending) {
+          pending.resolveName(createdName, runtime);
+          return pending.promise;
+        }
+        return json({ name: op, done: true, response: runtime });
+      },
+      () => json({
+        name: createdName, runtimeSpec: spec, version: "2026.07",
+        connectionInfo: { url: "https://example.test/", token: "example", expireTime: new Date(Date.now() + 3600000).toISOString() },
+      }),
+    );
+  };
+  const queueRelease = () => {
+    replies.push(
+      url => json({ name: url.pathname.replace("/v1beta/", ""), runtimeSpec: spec, version: "2026.07" }),
+      json({}),
+      json({ error: { code: 404, status: "NOT_FOUND" } }, { status: 404 }),
+    );
+  };
+  globalThis.WebSocketPair = class {
+    constructor() {
+      const socket = Object.assign(new EventTarget(), {
+        readyState: 1, sent: [], accept() {}, close() { this.readyState = 3; },
+        send(value) { this.sent.push(JSON.parse(value)); },
+        push(type) { this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type }) })); },
+      });
+      return [socket, socket];
+    }
+  };
+  t.after(() => { delete globalThis.WebSocketPair; });
+  const RealResponse = Response;
+  t.mock.method(globalThis, "Response", function (body, init) {
+    if (init?.status === 101) return init;
+    return new RealResponse(body, init);
+  });
+  const call = (path, method = "GET", sub = "owner") => lesson.fetch(
+    new Request("https://example.test" + path, { method, headers: sub ? { "x-lesson-sub": sub } : {} })
+  );
+  const drain = async () => {
+    while (tasks.length) {
+      const batch = tasks.splice(0);
+      await Promise.all(batch);
+    }
+  };
+  return {
+    lesson, requests, advance, state, call, drain, queueBoot, queueRelease,
+    get openCount() { return openCount; },
+  };
+}
+
+test("pre-warm prepares GPU in background, reports status, is idempotent, and lesson reuses it immediately", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = warmHarness(t);
+  assert.equal((await h.call("/api/gpu/status", "GET", null)).status, 403);
+  assert.deepEqual(await (await h.call("/api/gpu/status")).json(), {
+    state: "idle", phase: null, message: "", warmUntil: null, busy: false,
+  });
+
+  const pending = Promise.withResolvers();
+  let createdRuntime;
+  const gate = { promise: pending.promise, resolveName: (_, rt) => { createdRuntime = rt; } };
+  h.queueBoot(gate);
+
+  const warmRes = await h.call("/api/gpu/warm", "POST");
+  assert.equal(warmRes.status, 200);
+  const warming = await warmRes.json();
+  assert.equal(warming.state, "warming");
+  assert.equal(warming.warmUntil, 10 * 60000 + 1);
+
+  // Duplicate warm call is idempotent and does not allocate a second runtime.
+  const secondWarm = await (await h.call("/api/gpu/warm", "POST")).json();
+  assert.equal(secondWarm.state, "warming");
+
+  // Resolve Colab allocation and finish kernel setup.
+  await new Promise(resolve => setImmediate(resolve));
+  pending.resolve(Response.json({ name: op, done: true, response: createdRuntime }));
+  await h.drain();
+
+  const ready = await (await h.call("/api/gpu/status")).json();
+  assert.equal(ready.state, "ready");
+  assert.equal(ready.warmUntil, 10 * 60000 + 1);
+  assert.equal(h.requests.filter(m => m === "POST").length, 1);
+  assert.equal(h.openCount, 1);
+  assert.equal(h.lesson.env.emit, undefined);
+
+  // Starting a lesson immediately reuses the warm renderer without a new allocation.
+  const room = crypto.randomUUID();
+  const phone = (await h.call("/api/live?gpu=1&continuous=1&provider=gemini&room=" + room)).webSocket;
+  await h.drain();
+  assert.deepEqual(phone.sent.at(-1), { type: "ready", rate: 24000, gpu: true });
+  assert.equal(h.requests.filter(m => m === "POST").length, 1);
+  assert.equal(h.openCount, 1);
+  assert.equal(h.state()[2], 55 * 60000 + 1);
+
+  // Explicit release refuses while a lesson is active.
+  assert.equal((await h.call("/api/gpu/release", "POST")).status, 409);
+
+  // Ending the lesson cleanly keeps the GPU warm, and a second lesson reuses it again.
+  phone.push("stop");
+  await h.drain();
+  assert.equal(h.lesson.busy, false);
+  assert.equal(h.requests.filter(m => m === "DELETE").length, 0);
+  assert.equal((await (await h.call("/api/gpu/status")).json()).state, "ready");
+
+  const phone2 = (await h.call("/api/live?gpu=1&continuous=1&provider=openai&room=" + crypto.randomUUID())).webSocket;
+  await h.drain();
+  assert.deepEqual(phone2.sent.at(-1), { type: "ready", rate: 24000, gpu: true });
+  assert.equal(h.requests.filter(m => m === "POST").length, 1);
+  assert.equal(h.openCount, 1);
+
+  h.queueRelease();
+  phone2.push("stop");
+  await h.drain();
+  assert.equal((await h.call("/api/gpu/release", "POST")).status, 204);
+  await h.drain();
+  assert.equal(h.requests.filter(m => m === "DELETE").length, 1);
+  assert.deepEqual(h.state(), [undefined, undefined, undefined]);
+  assert.equal((await (await h.call("/api/gpu/status")).json()).state, "idle");
+});
+
+test("lesson starting during an in-flight pre-warm joins it without allocating twice", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = warmHarness(t);
+  const pending = Promise.withResolvers();
+  let createdRuntime;
+  h.queueBoot({ promise: pending.promise, resolveName: (_, rt) => { createdRuntime = rt; } });
+
+  await h.call("/api/gpu/warm", "POST");
+  await new Promise(resolve => setImmediate(resolve));
+
+  const phone = (await h.call("/api/live?gpu=1&continuous=1&provider=gemini&room=" + crypto.randomUUID())).webSocket;
+  assert.equal(h.lesson.env.emit, undefined);
+
+  pending.resolve(Response.json({ name: op, done: true, response: createdRuntime }));
+  await h.drain();
+
+  assert.deepEqual(phone.sent.at(-1), { type: "ready", rate: 24000, gpu: true });
+  assert.equal(h.requests.filter(m => m === "POST").length, 1);
+  assert.equal(h.openCount, 1);
+
+  h.queueRelease();
+  phone.push("stop");
+  await h.drain();
+  await h.call("/api/gpu/release", "POST");
+  await h.drain();
+  assert.equal(h.requests.filter(m => m === "DELETE").length, 1);
+});
+
+for (const restart of [false, true]) {
+  test("pre-warmed GPU returns automatically after 10 minutes without renewing token" + (restart ? " (after DO restart)" : ""), async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const renew = t.mock.fn(() => ({ token: "new", expires: Date.now() + 3600000 }));
+    const h = warmHarness(t, { env: { refresh: "fixture", renew } });
+    h.queueBoot();
+    await h.call("/api/gpu/warm", "POST");
+    await h.drain();
+    assert.equal((await (await h.call("/api/gpu/status")).json()).state, "ready");
+    assert.equal(h.state()[2], 10 * 60000 + 1);
+
+    const target = restart ? new Lesson(h.lesson.ctx, h.lesson.env) : h.lesson;
+    h.queueRelease();
+    for (let i = 0; i < 9; i++) h.advance();
+    await target.alarm();
+    assert.equal(h.requests.filter(m => m === "DELETE").length, 0);
+
+    h.advance();
+    await target.alarm();
+    await h.drain();
+    assert.equal(renew.mock.callCount(), 0);
+    assert.equal(h.requests.filter(m => m === "DELETE").length, 1);
+    assert.deepEqual(h.state(), [undefined, undefined, undefined]);
+    assert.equal((await (await target.fetch(new Request("https://example.test/api/gpu/status", {
+      headers: { "x-lesson-sub": "owner" },
+    }))).json()).state, "idle");
+  });
+}
+
+test("post-lesson warm retention honors configured GPU_IDLE_MINUTES", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = warmHarness(t, { env: { GPU_IDLE_MINUTES: "5" } });
+  h.queueBoot();
+  const phone = (await h.call("/api/live?gpu=1&continuous=1&provider=gemini&room=" + crypto.randomUUID())).webSocket;
+  await h.drain();
+  phone.push("stop");
+  await h.drain();
+  assert.equal(h.state()[2], 5 * 60000 + 1);
+
+  h.queueRelease();
+  for (let i = 0; i < 4; i++) h.advance();
+  await h.lesson.alarm();
+  assert.equal(h.requests.filter(m => m === "DELETE").length, 0);
+  h.advance();
+  await h.lesson.alarm();
+  await h.drain();
+  assert.equal(h.requests.filter(m => m === "DELETE").length, 1);
+  assert.deepEqual(h.state(), [undefined, undefined, undefined]);
+});
+
+for (const failure of ["alive false", "ping fails", "kernel close", "evicted isolate"]) {
+  test("dead warm renderer falls back to a fresh GPU allocation: " + failure, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let alive = true, pingFails = false, closeHandler;
+    const h = warmHarness(t, {
+      open(count, onClose) {
+        if (count === 1) closeHandler = onClose;
+        return {
+          alive: () => (count === 1 ? alive : true),
+          ping: async () => { if (count === 1 && pingFails) throw Error("kernel restarted"); },
+          close: t.mock.fn(),
+          render: t.mock.fn(async () => [btoa("f")]),
+        };
+      },
+    });
+    h.queueBoot();
+    await h.call("/api/gpu/warm", "POST");
+    await h.drain();
+    assert.equal(h.openCount, 1);
+    assert.equal(h.requests.filter(m => m === "POST").length, 1);
+
+    h.queueRelease();
+    h.queueBoot();
+    let target = h.lesson;
+    if (failure === "alive false") alive = false;
+    else if (failure === "ping fails") pingFails = true;
+    else if (failure === "kernel close") {
+      closeHandler?.("Colab 연결 종료 (1006)");
+      await h.drain();
+      assert.equal(h.requests.filter(m => m === "DELETE").length, 1);
+    } else if (failure === "evicted isolate") {
+      target = new Lesson(h.lesson.ctx, h.lesson.env);
+    }
+
+    const phone = (await target.fetch(new Request(
+      "https://example.test/api/live?gpu=1&continuous=1&provider=gemini&room=" + crypto.randomUUID(),
+      { headers: { "x-lesson-sub": "owner" } },
+    ))).webSocket;
+    await h.drain();
+    assert.deepEqual(phone.sent.at(-1), { type: "ready", rate: 24000, gpu: true });
+    assert.equal(h.requests.filter(m => m === "DELETE").length, 1);
+    assert.equal(h.requests.filter(m => m === "POST").length, 2);
+    assert.equal(h.openCount, 2);
+
+    h.queueRelease();
+    phone.push("stop");
+    await h.drain();
+    await target.fetch(new Request("https://example.test/api/gpu/release", {
+      method: "POST", headers: { "x-lesson-sub": "owner" },
+    }));
+    await h.drain();
+    assert.equal(h.requests.filter(m => m === "DELETE").length, 2);
+  });
+}
+
+test("starting a non-GPU lesson releases an idle warm GPU", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = warmHarness(t);
+  h.queueBoot();
+  await h.call("/api/gpu/warm", "POST");
+  await h.drain();
+  assert.equal((await (await h.call("/api/gpu/status")).json()).state, "ready");
+
+  h.queueRelease();
+  const phone = (await h.call("/api/live?gpu=0&continuous=1&provider=gemini")).webSocket;
+  await h.drain();
+  assert.equal(h.requests.filter(m => m === "DELETE").length, 1);
+  assert.deepEqual(h.state(), [undefined, undefined, undefined]);
+  phone.push("stop");
+  await h.drain();
 });

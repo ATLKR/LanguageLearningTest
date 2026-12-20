@@ -203,10 +203,36 @@ input { accent-color: var(--teal); margin: 0; width: 18px; height: 18px; flex: n
 .toggle input:checked { background: var(--teal) }
 .toggle input:checked::before { transform: translateX(17px) }
 .mode .note { margin-bottom: 6px }
+#gpuStatus {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-weight: 600; color: var(--muted);
+}
+#gpuStatus::before {
+  content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--muted);
+}
+#gpuStatus[data-state="warming"] { color: var(--teal) }
+#gpuStatus[data-state="warming"]::before { background: var(--rust) }
+#gpuStatus[data-state="ready"] { color: var(--teal) }
+#gpuStatus[data-state="ready"]::before { background: var(--teal) }
+#gpuStatus[data-state="error"] { color: var(--rust) }
+#gpuStatus[data-state="error"]::before { background: var(--rust) }
 .mode a { display: inline-flex; align-items: center; min-height: 36px; font-size: .86rem; font-weight: 600 }
 .credit-links { display: flex; flex-wrap: wrap; column-gap: 18px }
 #credits label { min-height: 42px; font-size: .88rem }
 #missing { margin-top: 6px; color: var(--rust) }
+#writing { margin: 6px 0 2px }
+#writing summary { font-weight: 600; color: var(--ink) }
+#writing .writingTopic, #writing .writingText { display: block; margin-top: 10px; font-size: .88rem; font-weight: 550; color: var(--ink) }
+#writingTopic, #writingText { display: block; width: 100%; box-sizing: border-box; margin-top: 6px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fffdf8;
+  color: var(--ink); font: inherit; font-size: .95rem }
+#writingText { line-height: 1.6; resize: vertical }
+#writingCount, #writingLog { margin-top: 8px }
+#writingCheck { margin-top: 8px; padding-inline: 16px }
+#writingResult { white-space: pre-wrap; margin: 10px 0 0; font-family: inherit; font-size: .88rem;
+  line-height: 1.65; max-height: 40svh; overflow: auto; color: var(--ink) }
+#writingResult:empty { display: none }
 .primary { color: white; border-color: transparent; background: var(--teal); font-size: 1.05rem; min-height: 54px }
 .primary:disabled { color: #596560; background: #dbe1da }
 #begin, #login { width: 100%; margin: 14px 0 8px }

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { talk } from "./talk.js";
 
-async function connect(t, renderer, provider = "gemini", continuous = false, analyze, extra, learner = "learner-a", remember = false) {
+async function connect(t, renderer, provider = "gemini", continuous = false, extra, learner = "learner-a", remember = false) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
   function socket() {
     return Object.assign(new EventTarget(), {
@@ -16,16 +16,7 @@ async function connect(t, renderer, provider = "gemini", continuous = false, ana
     });
   }
   const client = socket(), upstream = socket();
-  const turns = [];
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    if (url !== "https://api.openai.com/v1/responses") return { status: 101, webSocket: upstream };
-    turns.push(JSON.parse(init.body));
-    if (analyze) return analyze(init.signal);
-    return Response.json({ status: "completed", output: [{
-      type: "function_call", name: "teach", call_id: "reply",
-      arguments: JSON.stringify({ mode: "conversation", transcript: "Salut", speech: "Bonjour !", expression: "smile", gesture: "wave" }),
-    }] });
-  });
+  t.mock.method(globalThis, "fetch", async () => ({ status: 101, webSocket: upstream }));
   const finish = t.mock.fn(() => client.close());
   const cleanup = await talk(client, { GEMINI_API_KEY: "example", OPENAI_API_KEY: "example", ...extra },
     provider, renderer, finish, continuous, undefined, "", learner, remember);
@@ -33,7 +24,7 @@ async function connect(t, renderer, provider = "gemini", continuous = false, ana
   upstream.push(provider === "openai" ? { type: "session.started" } : { setupComplete: {} });
   client.push({ type: "start" });
   client.push(new ArrayBuffer(1280));
-  return { client, upstream, finish, cleanup, turns };
+  return { client, upstream, finish, cleanup };
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -78,19 +69,31 @@ test("audio, captions and end precede serial GPU results keyed to the first pack
   assert.equal(upstream.readyState, 3);
 });
 
-test("GPT speaks only after a completed Astra turn and discards late microphone samples", async t => {
-  const { client, upstream, finish, turns } = await connect(t, null, "openai");
+test("GPT streams mic PCM directly, forwards native audio and cues, and discards late microphone samples", async t => {
+  const { client, upstream, finish } = await connect(t, null, "openai");
   assert.deepEqual(client.sent, [{ type: "ready", rate: 16000 }]);
-  upstream.push({ type: "session.output_audio.delta", delta: "AP8=" });
-  assert.equal(client.sent.length, 1);
+  assert.equal(upstream.sent[0].type, "session.start");
+  assert.equal(upstream.sent[0].session.model, "gpt-live-1.2");
+  assert.equal(upstream.sent[1].type, "session.input_audio.append");
+  assert.equal(atob(upstream.sent[1].audio).length, 1280);
   client.push({ type: "end" });
+  const beforeLate = upstream.sent.length;
   client.push(new ArrayBuffer(1280));
-  await tick();
-  assert.equal(turns.length, 1);
-  assert.match(upstream.sent.at(-1).content, /<say>Bonjour !<\/say>/);
-  assert.ok(!client.sent.some(e => e.type === "cue"));
+  assert.equal(upstream.sent.length, beforeLate);
+  upstream.push({
+    type: "response.event",
+    event: {
+      type: "response.output_item.done",
+      item: {
+        type: "function_call", call_id: "cue_1", name: "avatar_cue",
+        arguments: JSON.stringify({ expression: "smile", gesture: "wave" }),
+      },
+    },
+  });
+  assert.deepEqual(client.sent.at(-1), { type: "cue", expression: "smile", gesture: "wave" });
+  assert.equal(upstream.sent.at(-2).type, "response.item.create");
+  assert.deepEqual(upstream.sent.at(-1), { type: "response.create" });
   upstream.push({ type: "session.output_audio.delta", delta: "AP8=" });
-  assert.deepEqual(client.sent.at(-2), { type: "cue", expression: "smile", gesture: "wave", withAudio: true });
   assert.equal(client.sent.at(-1).type, "audio");
   upstream.push({ type: "session.output_audio.delta", delta: btoa("\0".repeat(38400)) });
   assert.equal(client.sent.at(-1).type, "end");
@@ -118,10 +121,7 @@ test("Gemini forwards only validated, attached avatar cues and acknowledges each
 });
 
 test("continuous input stays open through reply, interruption, silence and turn end until mute", async t => {
-  const { client, upstream, finish, turns } = await connect(t, null, "openai", true);
-  client.push({ type: "speech" });
-  client.push({ type: "pause" });
-  await tick();
+  const { client, upstream, finish } = await connect(t, null, "openai", true);
   upstream.push({ type: "session.output_audio.delta", delta: "AP8=" });
   assert.equal(client.sent.at(-1).type, "audio");
   client.push({ type: "interrupt" });
@@ -132,16 +132,15 @@ test("continuous input stays open through reply, interruption, silence and turn 
   t.mock.timers.tick(61000);
   client.push(new ArrayBuffer(1280));
   client.push({ type: "end" });
+  const mutedCount = upstream.sent.length;
   client.push(new ArrayBuffer(1280));
+  assert.equal(upstream.sent.length, mutedCount);
   client.push({ type: "start" });
-  client.push(new ArrayBuffer(1280));
-  client.push({ type: "speech" });
-  client.push({ type: "pause" });
-  await tick();
-  assert.equal(turns.length, 2);
-  const clip = turns[1].input.at(-1).content.find(c => c.type === "input_audio");
-  assert.equal(atob(clip.audio_url.split(",")[1]).length, 1280);
-  assert.ok(!upstream.sent.some(e => e.audio && atob(e.audio).length === 1280));
+  const spoken = new Uint8Array(1280).fill(9).buffer;
+  client.push(spoken);
+  assert.deepEqual(upstream.sent.at(-1), {
+    type: "session.input_audio.append", audio: btoa("\x09".repeat(1280)),
+  });
   assert.equal(finish.mock.callCount(), 0);
   for (let i = 0; i < 31000; i++) {
     t.mock.timers.tick(40);
@@ -152,78 +151,51 @@ test("continuous input stays open through reply, interruption, silence and turn 
   assert.equal(finish.mock.callCount(), 1);
 });
 
-// Holds one analysis open so a resuming utterance can cancel it mid-flight.
-const never = signal => new Promise((_, reject) => {
-  signal.addEventListener("abort", () => reject(new DOMException("Canceled", "AbortError")));
-});
-const clipBytes = turn => atob(turn.input.at(-1).content.find(c => c.type === "input_audio").audio_url.split(",")[1]).length;
-
-test("speech resuming after a pause keeps the cancelled clip for the next analysis", async t => {
-  const { client, turns } = await connect(t, null, "openai", true, never);
-  client.push({ type: "speech" });
-  client.push(new ArrayBuffer(1280));
-  client.push({ type: "pause" });
-  await tick();
-  client.push({ type: "speech" });
-  client.push(new ArrayBuffer(640));
-  client.push({ type: "pause" });
-  await tick();
-  assert.equal(turns.length, 2);
-  // The 8-packet pre-roll (1280) and the cancelled clip (1280) precede the resumed 640 bytes.
-  assert.equal(clipBytes(turns[1]), 3200);
-});
-
-test("a pause drops the counted quiet tail before the analysis", async t => {
-  const { client, turns } = await connect(t, null, "openai", true);
-  client.push({ type: "speech" });
-  client.push(new ArrayBuffer(1280));
-  for (let i = 0; i < 9; i++) client.push(new ArrayBuffer(1280));
-  client.push({ type: "pause", silence: 9 });
-  await tick();
-  assert.equal(turns.length, 1);
-  // Nine quiet packets, two kept as the tail. The pre-roll and the first packet stay.
-  assert.equal(clipBytes(turns[0]), 5120);
+test("GPT forwards only validated, attached avatar cues and enforces the 30-second reply cut", async t => {
+  const { client, upstream, finish } = await connect(t, null, "openai", true);
+  const call = (call_id, args, name = "avatar_cue") => upstream.push({
+    type: "response.event",
+    event: {
+      type: "response.output_item.done",
+      item: { type: "function_call", call_id, name, arguments: JSON.stringify(args) },
+    },
+  });
+  call("a", { expression: "surprised", gesture: "two" });
+  call("b", { expression: "surprised", gesture: "four" });
+  call("c", { expression: "surprised", gesture: "two", extra: true });
+  client.detached = true;
+  call("d", { expression: "smile", gesture: "wave" });
+  client.detached = false;
+  assert.deepEqual(client.sent.filter(e => e.type === "cue"), [{ type: "cue", expression: "surprised", gesture: "two" }]);
+  // A GPT reply past 30 seconds is cut without ending the lesson, and stale tail is dropped.
+  upstream.push({ type: "session.output_audio.delta", delta: btoa("\xff\x7f".repeat(30 * 16000)) });
+  upstream.push({ type: "session.output_audio.delta", delta: "AP8=" });
+  assert.deepEqual(client.sent.at(-1), { type: "interrupt", ack: true });
+  assert.ok(client.sent.some(e => e.type === "status" && /30초/.test(e.message)));
+  const count = client.sent.filter(e => e.type === "audio").length;
+  upstream.push({ type: "session.output_audio.delta", delta: "AP8=" });
+  assert.equal(client.sent.filter(e => e.type === "audio").length, count);
+  assert.equal(finish.mock.callCount(), 0);
 });
 
-test("a cut drops the cancelled clip instead of analyzing it later", async t => {
-  const { client, turns } = await connect(t, null, "openai", true, never);
-  client.push({ type: "speech" });
-  client.push(new ArrayBuffer(1280));
-  client.push({ type: "pause" });
-  await tick();
-  client.push({ type: "interrupt" });
-  client.push({ type: "speech" });
-  client.push(new ArrayBuffer(640));
-  client.push({ type: "pause" });
-  await tick();
-  assert.equal(turns.length, 2);
-  assert.equal(clipBytes(turns[1]), 640);
-});
-
-test("phone detach discards an unfinished Astra turn and its camera frames without losing voice", async t => {
-  const { client, upstream, turns, finish } = await connect(t, null, "openai", true);
+test("phone detach stops silence keepalive, interrupts active GPT speech and ignores camera frames without losing voice", async t => {
+  const { client, upstream, finish } = await connect(t, null, "openai", true);
   client.push({ type: "camera", enabled: true });
   client.push({ type: "video", data: "/9j/2Q==" });
-  client.push({ type: "speech" });
+  upstream.push({ type: "session.output_audio.delta", delta: "AP8=" });
   client.detached = true;
   client.dispatchEvent(new Event("detach"));
+  assert.equal(upstream.sent.at(-1).type, "session.instructions.append");
   const count = upstream.sent.length;
   t.mock.timers.tick(1000);
   assert.equal(upstream.sent.length, count);
   client.detached = false;
   t.mock.timers.tick(80);
   assert.equal(upstream.sent.length, count + 1);
-  await tick();
-  assert.equal(turns.length, 0);
+  assert.equal(upstream.sent.at(-1).type, "session.input_audio.append");
   client.push({ type: "start" });
   client.push(new ArrayBuffer(512));
-  client.push({ type: "speech" });
-  client.push({ type: "pause" });
-  await tick();
-  assert.equal(turns.length, 1);
-  const content = turns[0].input.at(-1).content;
-  assert.ok(!content.some(item => item.type === "input_image"));
-  assert.equal(atob(content.find(item => item.type === "input_audio").audio_url.split(",")[1]).length, 512);
+  assert.equal(atob(upstream.sent.at(-1).audio).length, 512);
   assert.equal(finish.mock.callCount(), 0);
 });
 
@@ -451,9 +423,6 @@ test("interrupting a 160 ms GPT batch cannot hide a renderer disconnect", async 
   const render = t.mock.fn(async () => { throw Error("private"); });
   const { client, upstream } = await connect(t, { render }, "openai", true);
   const delta = btoa("a".repeat(5120));
-  client.push({ type: "speech" });
-  client.push({ type: "pause" });
-  await tick();
   upstream.push({ type: "session.output_audio.delta", delta });
   client.push({ type: "interrupt" });
   await tick();
@@ -497,101 +466,57 @@ test("misaligned PCM is rejected before upstream forwarding", async t => {
   assert.equal(client.sent.at(-1).type, "error");
 });
 
-test("a dropped analysis connection costs one retry, not the learner's turn", async t => {
-  let calls = 0
-  const flaky = () => ++calls === 1 ? Promise.reject(new TypeError("network")) : Response.json({
-    status: "completed", output: [{ type: "function_call", name: "teach", call_id: "reply",
-      arguments: JSON.stringify({ mode: "conversation", transcript: "Salut", speech: "Bonjour !",
-        expression: "smile", gesture: "wave" }) }],
-  })
-  const { client, upstream, turns } = await connect(t, null, "openai", true, flaky)
-  client.push({ type: "speech" })
-  client.push(new ArrayBuffer(1280))
-  client.push({ type: "pause" })
-  await tick()
-  await tick()
-  assert.equal(turns.length, 2)
-  assert.ok(!client.sent.some(m => m.failedTurn))
-  assert.ok(upstream.sent.some(m => m.type === "session.instructions.append"))
-})
+test("a silence invitation asks GPT-Live via session.instructions.append and never ends the lesson", async t => {
+  const { client, upstream, finish } = await connect(t, undefined, "openai", true);
+  client.push({ type: "nudge" });
+  const invites = () => upstream.sent.filter(m => m.type === "session.instructions.append");
+  assert.equal(invites().length, 1);
+  assert.match(invites()[0].content, /^The learner has been quiet\./);
+  assert.equal(finish.mock.callCount(), 0);
+  // While muted (idle), a nudge is also accepted without ending the lesson.
+  client.push({ type: "end" });
+  client.push({ type: "nudge" });
+  assert.equal(invites().length, 2);
+  assert.equal(finish.mock.callCount(), 0);
+});
 
-test("a silent Live session is asked once more before the reply drops to captions", async t => {
-  const { client, upstream } = await connect(t, null, "openai", true)
-  client.push({ type: "speech" })
-  client.push(new ArrayBuffer(1280))
-  client.push({ type: "pause" })
-  await tick()
-  const reads = () => upstream.sent.filter(m => m.type === "session.instructions.append" &&
-    String(m.content).startsWith("Read exactly"))
-  assert.equal(reads().length, 1)
-  t.mock.timers.tick(6000)
-  await tick()
-  assert.equal(reads().length, 2)
-  t.mock.timers.tick(6000)
-  await tick()
-  assert.equal(reads().length, 2)
-  assert.ok(client.sent.some(m => m.failedTurn))
-})
+test("an opening greeting reaches GPT-Live with its own wording", async t => {
+  const { client, upstream, finish } = await connect(t, undefined, "openai", true);
+  client.push({ type: "end" });
+  client.push({ type: "nudge", greeting: true });
+  const invite = upstream.sent.filter(m => m.type === "session.instructions.append").at(-1);
+  assert.match(invite.content, /^The lesson just opened\./);
+  assert.equal(finish.mock.callCount(), 0);
+});
 
-test("a silence invitation asks Astra without audio and never ends the lesson", async t => {
-  const { client, turns, finish } = await connect(t, undefined, "openai", true)
-  // The harness leaves one pre-roll packet, which means the learner is mid-turn.
-  client.push({ type: "end" })
-  client.push({ type: "start" })
-  client.push({ type: "nudge" })
-  await tick()
-  assert.equal(turns.length, 1)
-  assert.ok(!turns[0].input.at(-1).content.some(part => part.type === "input_audio"))
-  assert.equal(finish.mock.callCount(), 0)
-  // Outside listening an invitation is ignored, not reported as an unsupported request.
-  client.push({ type: "end" })
-  client.push({ type: "nudge" })
-  await tick()
-  assert.equal(turns.length, 1)
-  assert.equal(finish.mock.callCount(), 0)
-})
-
-test("an opening greeting reaches Astra with its own wording and no clip", async t => {
-  const { client, turns, finish } = await connect(t, undefined, "openai", true)
-  client.push({ type: "end" })
-  client.push({ type: "start" })
-  client.push({ type: "nudge", greeting: true })
-  await tick()
-  assert.equal(turns.length, 1)
-  assert.match(turns[0].input.at(-1).content[1].text, /Greet/)
-  assert.ok(!turns[0].input.at(-1).content.some(part => part.type === "input_audio"))
-  assert.equal(finish.mock.callCount(), 0)
-})
-
-test("the previous lesson's last lines reach Astra, and a finished turn is stored", async t => {
+test("the previous lesson's last lines reach GPT-Live session.start, and a finished turn is stored", async t => {
   const stored = [];
   const memory = [{ role: "user", content: "Hier j'ai mangé une baguette" }, { role: "assistant", content: "Ah, une baguette !" }];
   const read = [];
-  const { client, turns, upstream } = await connect(t, undefined, "openai", true, undefined, {
+  const { upstream } = await connect(t, undefined, "openai", true, {
     KV: { get: async key => { read.push(key); return JSON.stringify(memory); },
       put: async (key, value) => stored.push([key, value]) },
   }, "learner-a", true);
-  client.push({ type: "end" });
-  client.push({ type: "start" });
-  client.push({ type: "nudge", greeting: true });
-  await tick();
-  assert.equal(turns.length, 1);
-  // Recent learner turns carry a cache breakpoint, so the text may sit inside a part.
-  const text = m => Array.isArray(m.content) ? m.content[0]?.text : m.content;
-  assert.ok(turns[0].input.some(m => m.role === "user" && text(m) === "Hier j'ai mangé une baguette"));
-  assert.ok(turns[0].input.some(m => m.role === "assistant" && text(m) === "Ah, une baguette !"));
+  const start = upstream.sent[0];
+  assert.equal(start.type, "session.start");
+  assert.match(start.session.instructions, /Learner: Hier j'ai mangé une baguette/);
+  assert.match(start.session.instructions, /Camille: Ah, une baguette !/);
   // A finished reply persists the updated transcript for the next call.
-  upstream.push({ type: "session.output_audio.delta", delta: btoa("ÿ".repeat(800)) });
+  upstream.push({ type: "session.input_transcript.delta", delta: "Salut Camille" });
   upstream.push({ type: "session.output_transcript.delta", delta: "Bonjour !" });
+  upstream.push({ type: "session.output_audio.delta", delta: btoa("\xff\x7f".repeat(800)) });
   upstream.push({ type: "session.output_audio.delta", delta: btoa("\u0000".repeat(64000)) });
   t.mock.timers.tick(1500);
   await tick();
   // Both the read and the write belong to this learner, not to a shared key.
-  assert.deepEqual(read, ["memory:v2:learner-a"]);
+  assert.deepEqual(read.filter(key => key.startsWith("memory:")), ["memory:v2:learner-a"]);
   assert.equal(stored.length, 1);
   assert.equal(stored[0][0], "memory:v2:learner-a");
   const saved = JSON.parse(stored[0][1]);
-  assert.equal(saved.at(-1).content, "Bonjour !");
+  assert.deepEqual(saved.slice(-2), [
+    { role: "user", content: "Salut Camille" },
+    { role: "assistant", content: "Bonjour !" },
+  ]);
   assert.ok(saved.length <= 12);
 });
 
@@ -599,20 +524,16 @@ test("the previous lesson's last lines reach Astra, and a finished turn is store
 // back, nothing is written, and an earlier copy is deleted when the call opens.
 test("with the record switch off nothing is read back or kept", async t => {
   const read = [], stored = [], cleared = [];
-  const { client, upstream } = await connect(t, undefined, "openai", true, undefined, {
+  const { upstream } = await connect(t, undefined, "openai", true, {
     KV: { get: async key => { read.push(key); return JSON.stringify([{ role: "user", content: "old" }]); },
       put: async (key, value) => stored.push([key, value]),
       delete: async key => cleared.push(key) },
   }, "learner-a");
   assert.deepEqual(cleared, ["memory:v2:learner-a"]);
-  assert.deepEqual(read, []);
-  client.push({ type: "end" });
-  client.push({ type: "start" });
-  client.push({ type: "nudge", greeting: true });
-  await tick();
+  assert.deepEqual(read.filter(key => key.startsWith("memory:")), []);
   upstream.push({ type: "session.output_audio.delta", delta: btoa("y".repeat(800)) });
   upstream.push({ type: "session.output_transcript.delta", delta: "Bonjour !" });
-  upstream.push({ type: "session.output_audio.delta", delta: btoa("".repeat(64000)) });
+  upstream.push({ type: "session.output_audio.delta", delta: btoa("\0".repeat(64000)) });
   t.mock.timers.tick(1500);
   await tick();
   assert.deepEqual(stored, []);

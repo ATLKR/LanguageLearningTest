@@ -91,7 +91,7 @@
             <legend>대화 모델</legend>
             <div class="options">
               <label><input type="radio" name="model" value="gemini" disabled>Gemini 4 Live</label>
-              <label><input type="radio" name="model" value="openai" disabled>Astra + GPT-Live</label>
+              <label><input type="radio" name="model" value="openai" disabled>GPT-Live-1.2</label>
             </div>
           </fieldset>
           <fieldset>
@@ -103,13 +103,24 @@
             </div>
           </fieldset>
           <p id="missing" class="note"></p>
+          <details id="writing" class="note">
+            <summary>쓰기 연습 · TCF 교정</summary>
+            <p class="note">그날 대화 주제로 120~180단어를 써 보세요. 오류 유형과 다음에 고칠 한 가지를 알려줘요. 글 자체는 서버에 저장하지 않고, ‘대화 기록’을 켠 경우에만 단어 수와 오류 개수만 이 브라우저에 남아요.</p>
+            <label class="writingTopic">주제 (선택)<input id="writingTopic" type="text" maxlength="120" autocomplete="off" placeholder="예: 어제 출근길"></label>
+            <label class="writingText">프랑스어 글<textarea id="writingText" rows="7" maxlength="3000" lang="fr" placeholder="Hier, je suis allé au travail en bus…"></textarea></label>
+            <p id="writingCount" class="note" role="status">0단어 · 목표 120~180단어</p>
+            <button id="writingCheck" type="button" disabled>교정받기 (유료)</button>
+            <p id="writingLog" class="note" role="status"></p>
+            <pre id="writingResult" tabindex="0" aria-label="쓰기 교정 결과"></pre>
+          </details>
           <div class="mode">
             <label class="toggle">
               <span>정밀 립싱크 <small>Colab GPU</small></span>
               <input id="gpu" type="checkbox" role="switch" aria-describedby="gpuNote" disabled>
             </label>
+            <p id="gpuStatus" class="note" role="status" aria-live="polite" hidden></p>
             <p id="gpuNote" class="note"></p>
-            <p id="googleNotice" class="note" hidden>Google 이메일과 Colab 구독·GPU 이용 자격을 확인해요. 정밀 립싱크로 대화를 시작할 때만 GPU를 할당해요. 오프라인 액세스를 허용하면 대화 중에만 연결을 자동 갱신해요.</p>
+            <p id="googleNotice" class="note" hidden>Google 이메일과 Colab 구독·GPU 이용 자격을 확인해요. 정밀 립싱크를 켜면 GPU를 미리 준비할 수 있어요. 오프라인 액세스를 허용하면 대화 중에만 연결을 자동 갱신해요.</p>
             <a id="link" href="/colab/login" hidden>Google 계정 연결하기 ↗</a>
             <div id="credits" hidden>
               <div class="credit-links">
@@ -123,6 +134,7 @@
           <p class="note" id="micNotice">마이크를 켜면 주변 소리도 전송돼요. 카메라는 수업 중 직접 켤 수 있어요.</p>
           <button class="primary" id="begin" aria-describedby="micNotice cost" disabled>수업 시작</button>
           <p class="note" id="cost">연결 중 API 이용료가 발생할 수 있어요.</p>
+          <p class="note" id="usageLine" role="status"></p>
         </div>
       </section>
 
@@ -178,7 +190,7 @@
         <legend>통화 품질 점검</legend>
         <label for="sample">색과 모양을 묻는 합성 WAV 파일 · 최대 10초, 16kHz 모노 PCM 16비트</label>
         <input id="sample" type="file" accept=".wav,audio/wav" autocomplete="off">
-        <p id="qualityNote">시작하면 선택한 모델에 파일의 음성과 무작위 도형 이미지 한 종류를 보내요. 마이크와 카메라는 켜지 않아요. API 요금이 발생하고 정밀 립싱크를 선택하면 Colab 단위도 사용해요. 10초 이내의 답변은 여기서 다시 들을 수 있어요. 화면을 벗어나면 점검이 끝나고 결과와 재생 링크가 지워져요.</p>
+        <p id="qualityNote">시작하면 선택한 모델에 파일의 음성을 보내고(Gemini 4 Live는 무작위 도형 이미지 한 종류도 함께 보내요), 마이크와 카메라는 켜지 않아요. API 요금이 발생하고 정밀 립싱크를 선택하면 Colab 단위도 사용해요. 10초 이내의 답변은 여기서 다시 들을 수 있어요. 화면을 벗어나면 점검이 끝나고 결과와 재생 링크가 지워져요.</p>
         <label class="toggle">이번 점검의 답변 영상 만들기<input id="makeClip" type="checkbox" autocomplete="off" aria-describedby="clipNote"></label>
         <p id="clipNote">Camille의 얼굴과 답변 음성만 이 기기에서 최대 10초까지 WebM으로 만들어요. 녹화 중 화면이 느려질 수 있어요.</p>
         <button id="check" type="button" aria-describedby="qualityNote" disabled>점검 시작 (유료)</button>
@@ -194,11 +206,12 @@
       <summary>개인정보 처리방침</summary>
       <p>연결 진단에는 최근 24건의 수업 연결·GPU 처리 단계와 시각을 보관해요. Cloudflare 로그와 추적에는 요청 상태와 처리 시간이 기록돼요. 진단 기록에 음성, 영상, 대화 내용은 저장하지 않아요.</p>
       <p>정밀 립싱크 수업 중 다른 앱으로 전환하면 마이크와 카메라 전송이 멈춰요. 10분 안에 돌아오면 같은 수업에 다시 연결하고 마이크는 이전 설정을 따라요. 새로고침하면 음소거로 연결해요. 카메라는 직접 다시 켜야 해요. 수업을 이어가도록 탭에 임시 수업 번호와 모델 이름을 저장해요. GPU가 필요 없을 때는 ‘종료’를 눌러 주세요.</p>
-      <p>‘대화 기록’을 켜면 최근 60줄을 이 브라우저에 저장하고, 마지막 열두 번의 주고받음(한 번에 400자까지)을 Worker 저장소(KV)에 14일 동안 보관해 다음 수업에서 이어가요. 끄면 브라우저 기록과 서버 사본을 함께 지워요. 켜지 않으면 서버에 대화가 남지 않아요.</p>
+      <p>‘대화 기록’을 켜면 최근 60줄을 이 브라우저에 저장하고, 마지막 열두 번의 주고받음(한 번에 400자까지)을 Worker 저장소(KV)에 14일 동안 보관해 다음 수업에서 이어가요. 끄면 브라우저 기록과 서버 사본을 함께 지워요. 켜지 않으면 서버에 대화가 남지 않아요. 다만 API 비용 상한을 위해 날짜별 수업 초와 쓰기 교정 횟수만 따로 세어 보관해요. 내용은 들어 있지 않아요.</p>
+      <p>쓰기 연습 글은 교정을 위해 OpenAI로 전송돼요. 글 자체는 Worker에 저장하지 않고, ‘대화 기록’을 켠 경우에만 단어 수·수준 추정·오류 유형 개수만 이 브라우저에 남아요. 기록을 끄면 그 개수 기록도 함께 지워요.</p>
       <p>Camille은 개인용 회화 연습 서비스예요. Cloudflare Worker가 계정과 이용 권한을 확인하고, 브라우저는 서명된 로그인 쿠키를 최대 30일 보관해요.</p>
       <p>정밀 립싱크는 일반 로그인과 별도로 Google 계정·이메일 확인과 Colab 런타임 관리 권한을 요청해요. 브라우저는 이메일과 접근 토큰, 발급된 갱신 토큰을 암호화된 쿠키에 최대 1시간 보관해요. 로그아웃하면 로그인 쿠키와 Google 연결 쿠키를 지워요.</p>
       <p>오프라인 액세스에 동의하면 정밀 립싱크 대화 중에만 갱신 토큰을 사용해 연결을 유지해요. 대화 전에는 정밀 립싱크를 선택하고 ‘Google 연결 갱신’을 눌러 직접 갱신할 수 있어요. 연결은 다른 기기에서도 이어지도록 Worker 저장소(KV)에 갱신 토큰과 함께 1년 동안 보관하고, 만료가 가까워지면 수업을 시작할 때 새 접근 토큰으로 바꿔 둬요. 지우고 싶으면 <a href="https://myaccount.google.com/connections" rel="noreferrer">Google 연결 관리</a>에서 Camille의 접근을 취소하고 알려 주세요.</p>
-      <p>마이크를 켜면 주변 소리를 포함한 음성을 전송해요. 카메라는 직접 켜면 음소거 중에도 초당 최대 한 장을 Worker로 보내요. Gemini 4 Live는 이 영상을 실시간으로 받아요. OpenAI는 GPT-6.3-Astra가 발화마다 음성과 최근 화면 최대 네 장을 분석하고, GPT-Live가 답변을 읽어요.</p>
+      <p>마이크를 켜면 주변 소리를 포함한 음성을 전송해요. 카메라는 Gemini 4 Live에서 직접 켜면 음소거 중에도 초당 최대 한 장을 Worker로 보내고, Google이 이 영상을 실시간으로 받아요. OpenAI는 GPT-Live-1.2가 음성으로 직접 대화하고 표정·웹 검색·교정 판단이 필요할 때만 백엔드 모델(gpt-6-luna)에 위임해요.</p>
       <p>웹 검색 시 검색어가 검색 서비스에 전달될 수 있어요. 기본 아바타는 기기에서 움직여요. 정밀 립싱크는 개인용 Colab GPU에 튜터의 응답 음성만 보내요. 앱은 통화 중 최근 화면과 대화를 메모리에 임시 보관하고 종료 시 비웁니다. OpenAI 프롬프트 캐시는 30분 설정이며, 제공업체의 보관 정책은 따로 적용돼요.</p>
       <p>Worker는 GPU 반납에 필요한 임시 접근 토큰과 런타임 식별자를 암호화해 보관하고, 반납을 확인하면 삭제해요. 확인이 안 되면 만료된 기록이 남을 수 있고 추가 할당을 중지해요. <a href="https://myaccount.google.com/connections" rel="noreferrer">Google 연결 관리</a>에서 접근을 취소할 수 있어요.</p>
     </details>

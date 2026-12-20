@@ -42,21 +42,33 @@ globalThis.fetch = async (url, options) => {
   return { status: 101, webSocket: new Kernel() };
 };
 const renderer = await openRenderer(info, () => {});
+assert.equal(renderer.alive(), true);
+await renderer.ping();
 assert.equal(calls[0].metadata.lips.length, 174);
 assert.doesNotMatch(calls[0].content.code, /venv\.create|pip install/);
 assert.equal((await renderer.render(btoa("ab".repeat(24000)), 24000, true)).length, 25);
 assert.equal((await renderer.render(btoa("ab".repeat(8000)), 16000, false)).length, 13);
-assert.equal(calls[1].metadata.avatar.reset, true);
-assert.equal(calls[1].content.code, calls[2].content.code);
-assert.ok(!calls[2].content.code.includes(calls[2].metadata.avatar.pcm));
+assert.equal(calls[2].metadata.avatar.reset, true);
+assert.equal(calls[2].content.code, calls[3].content.code);
+assert.ok(!calls[3].content.code.includes(calls[3].metadata.avatar.pcm));
 await assert.rejects(renderer.render("print(1)", 16000));
 await assert.rejects(renderer.render(btoa("ab".repeat(16001)), 16000));
-assert.equal(calls.length, 3);
+assert.equal(calls.length, 4);
 fail = true;
 await assert.rejects(renderer.render("AAA=", 16000), e => !e.message.includes(info.token));
+assert.equal(renderer.alive(), false);
+await assert.rejects(renderer.ping());
 renderer.close();
 await assert.rejects(openRenderer(info, () => {}), error =>
   /Colab .*GPU.*RuntimeError/.test(error.message) && !error.message.includes(info.token));
+
+fail = false;
+let closedReason;
+const liveRenderer = await openRenderer(info, () => {}, null, reason => { closedReason = reason; });
+assert.equal(liveRenderer.alive(), true);
+liveRenderer.close("kernel dropped");
+assert.equal(liveRenderer.alive(), false);
+assert.equal(closedReason, "kernel dropped");
 
 fail = false;
 const log = console.log, events = [];

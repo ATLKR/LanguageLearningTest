@@ -55,9 +55,9 @@ test("the shell redirects, and API answers never leak past their guard", async (
   const other = await worker.fetch(new Request("https://other.example/api/live"), { ...env, PUBLIC_ORIGIN: "https://tutor.example" });
   assert.equal(other.status, 403);
 
-  // The socket paths are cross-site guarded before anything else, so a missing
+  // The socket and mutating paths are cross-site guarded before anything else, so a missing
   // Origin is refused even though the browser always sends one.
-  for (const path of ["/api/live", "/api/live/stop"]) {
+  for (const path of ["/api/live", "/api/live/stop", "/api/writing", "/api/gpu/warm", "/api/gpu/release"]) {
     const res = await get(path);
     assert.equal(res.status, 403, path);
     assert.deepEqual(await res.json(), { error: "invalid_origin" }, path);
@@ -66,7 +66,7 @@ test("the shell redirects, and API answers never leak past their guard", async (
   // With the right Origin but no session, every API path is a sign-in prompt,
   // known or not — an unknown route must not answer 404 to a stranger.
   const sameOrigin = { origin: env.PUBLIC_ORIGIN };
-  for (const path of ["/api/live", "/api/options", "/api/diagnostics", "/api/whatever"]) {
+  for (const path of ["/api/live", "/api/options", "/api/diagnostics", "/api/gpu/status", "/api/gpu/warm", "/api/gpu/release", "/api/whatever"]) {
     const res = await get(path, sameOrigin);
     assert.equal(res.status, 401, path);
     assert.deepEqual(await res.json(), { error: "sign_in" }, path);
@@ -157,4 +157,94 @@ test("every key the page puts on the socket is one the router allows", async () 
   for (const key of keys) {
     assert.ok(LIVE_PARAMS.includes(key), key + " is sent by the page but not allowed by the router");
   }
+});
+
+test("GPU pre-warm, status, and release routes enforce owner, origin, method, and Colab link without leaking tokens", async () => {
+  const forwarded = [];
+  const baseEnv = {
+    PUBLIC_ORIGIN: "https://tutor.example",
+    SESSION_SECRET: secret,
+    OWNER_SUB: "owner-1",
+    GOOGLE_CLIENT_ID: "cid",
+    GOOGLE_CLIENT_SECRET: "csecret",
+    GOOGLE_OWNER_EMAIL: "owner@example.com",
+    KV: {
+      get: async key => key === "colab:owner"
+        ? { email: "owner@example.com", token: "secret-google-token", expires: Date.now() + 3600000 }
+        : null,
+    },
+    LESSON: {
+      getByName: () => ({
+        fetch: async request => {
+          forwarded.push({
+            method: request.method,
+            url: request.url,
+            sub: request.headers.get("x-lesson-sub"),
+            hasCookie: !!request.headers.get("cookie"),
+          });
+          return Response.json({ state: "warming", phase: "gpu", message: "Colab GPU 준비 중" });
+        },
+      }),
+    },
+  };
+  const ownerCookie = await sessionCookie({
+    sub: "owner-1", email: "owner@example.com", emailVerified: true, name: "",
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  });
+  const guestCookie = await sessionCookie({
+    sub: "guest-2", email: "guest@example.com", emailVerified: true, name: "",
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  });
+
+  // Non-owner is refused on every GPU route.
+  for (const [method, path] of [["POST", "/api/gpu/warm"], ["GET", "/api/gpu/status"], ["POST", "/api/gpu/release"]]) {
+    const res = await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + path, {
+      method, headers: { cookie: guestCookie, origin: baseEnv.PUBLIC_ORIGIN },
+    }), baseEnv);
+    assert.equal(res.status, 403, path);
+    assert.deepEqual(await res.json(), { error: "owner_only" }, path);
+  }
+
+  // Wrong HTTP methods are rejected before reaching the Durable Object.
+  assert.equal((await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + "/api/gpu/warm", {
+    method: "GET", headers: { cookie: ownerCookie, origin: baseEnv.PUBLIC_ORIGIN },
+  }), baseEnv)).status, 405);
+  assert.equal((await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + "/api/gpu/release", {
+    method: "GET", headers: { cookie: ownerCookie, origin: baseEnv.PUBLIC_ORIGIN },
+  }), baseEnv)).status, 405);
+  assert.equal((await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + "/api/gpu/status", {
+    method: "POST", headers: { cookie: ownerCookie, origin: baseEnv.PUBLIC_ORIGIN },
+  }), baseEnv)).status, 405);
+
+  // Unlinked Colab cannot start pre-warm.
+  const unlinked = { ...baseEnv, KV: { get: async () => null } };
+  const noLink = await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + "/api/gpu/warm", {
+    method: "POST", headers: { cookie: ownerCookie, origin: baseEnv.PUBLIC_ORIGIN },
+  }), unlinked);
+  assert.equal(noLink.status, 403);
+  assert.deepEqual(await noLink.json(), { error: "link_colab" });
+  assert.equal(forwarded.length, 0);
+
+  // Owner with valid Colab link can warm, inspect status, and release; tokens never leak to the browser.
+  const warmRes = await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + "/api/gpu/warm?extra=1", {
+    method: "POST", headers: { cookie: ownerCookie, origin: baseEnv.PUBLIC_ORIGIN },
+  }), baseEnv);
+  assert.equal(warmRes.status, 200);
+  const warmText = await warmRes.text();
+  assert.doesNotMatch(warmText, /secret-google-token/);
+  assert.equal(forwarded[0].url, baseEnv.PUBLIC_ORIGIN + "/api/gpu/warm");
+  assert.equal(forwarded[0].sub, "owner-1");
+  assert.equal(forwarded[0].hasCookie, true);
+
+  const statusRes = await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + "/api/gpu/status?foo=bar", {
+    method: "GET", headers: { cookie: ownerCookie },
+  }), baseEnv);
+  assert.equal(statusRes.status, 200);
+  assert.equal(forwarded[1].url, baseEnv.PUBLIC_ORIGIN + "/api/gpu/status");
+
+  const relRes = await worker.fetch(new Request(baseEnv.PUBLIC_ORIGIN + "/api/gpu/release", {
+    method: "POST", headers: { cookie: ownerCookie, origin: baseEnv.PUBLIC_ORIGIN },
+  }), baseEnv);
+  assert.equal(relRes.status, 200);
+  assert.equal(forwarded[2].url, baseEnv.PUBLIC_ORIGIN + "/api/gpu/release");
 });

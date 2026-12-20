@@ -104,7 +104,7 @@ packet = get_ipython().kernel.get_parent("shell")["metadata"]["avatar"]
 display({"application/json":{"frames":render(packet)}}, raw=True)
 `;
 
-export async function openRenderer(connectionInfo, status, cache = null) {
+export async function openRenderer(connectionInfo, status, cache = null, onClose = null) {
   const url = new URL(connectionInfo.url);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
       typeof connectionInfo.token !== "string" || !connectionInfo.token) throw Error("Colab 연결 정보 오류");
@@ -136,6 +136,7 @@ export async function openRenderer(connectionInfo, status, cache = null) {
       pending = null;
     }
     if (ws.readyState === 1) ws.close(1000);
+    try { onClose?.(reason); } catch { /* A listener failure must not break teardown. */ }
   }
   ws.addEventListener("close", e => close((pending?.label || "Colab") + " 연결 종료 (" + e.code + ")"));
   ws.addEventListener("error", () => close("Colab 통신 오류"));
@@ -202,6 +203,13 @@ export async function openRenderer(connectionInfo, status, cache = null) {
   } catch { /* A verified renderer remains usable without telemetry. */ }
   return {
     close,
+    alive() {
+      return !closed && ws.readyState === 1;
+    },
+    async ping() {
+      if (closed || ws.readyState !== 1) throw Error("Colab 커널 연결 종료");
+      await execute("assert callable(render) and torch.cuda.is_available()", {}, "Colab 상태 확인", 4000);
+    },
     async render(pcm, rate, reset) {
       if (![16000,24000].includes(rate) || typeof pcm !== "string" || !pcm || pcm.length > 64000 ||
           !/^[A-Za-z0-9+/]+={0,2}$/.test(pcm)) throw Error("PCM 형식 오류");

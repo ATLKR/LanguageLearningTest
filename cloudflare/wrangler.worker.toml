@@ -59,5 +59,9 @@ WAKE_COOLDOWN = "300"
 COLAB_GPU = "T4"
 # Colab bills a connected runtime by the minute: give the GPU back after this much quiet.
 GPU_IDLE_MINUTES = "15"
+# The $40 monthly API credit cannot buy three hours a day; cap the paid voice
+# session per Seoul day and let subscription voice carry the rest.
+API_DAILY_MINUTES = "30"
+WRITING_DAILY_MAX = "5"
 
 # secrets: SSO_CLIENT_ID, SESSION_SECRET, ADMIN_TOKEN

@@ -1,6 +1,5 @@
 import { upgrade } from "./socket.js";
-import { teacher, levelNote, modes, reactions } from "./teacher.js";
-import { AstraError, understand } from "./astra.js";
+import { teacher, levelNote, modes, expressions, gestures, avatarCue } from "./teacher.js";
 import { tools, handleTools } from "./gemini.js";
 
 const GEMINI = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -18,8 +17,45 @@ export function describeStatus(status) {
 const GREETING = "The lesson just opened. Greet the learner in one short French sentence and invite them to answer.";
 const INVITATION = "The learner has been quiet. Invite them to keep going in one short sentence.";
 
-// Gemini keeps its own memory: the seed becomes a short recap in the system
-// instruction, and each completed turn is appended for the next call.
+const OPENAI_NOTES = `
+
+This call is voice-only with no camera; if asked what you see, say plainly that you cannot see the camera. Handle everyday conversation directly without delegating. Delegate to the backend only when you need an avatar_cue expression or gesture, a web_search lookup, or a complex correction judgment. Never narrate cues, tools, URLs or delegation.`;
+
+const BACKEND_INSTRUCTIONS = "Handle delegated requests briefly for Camille, a French teacher. Only use avatar_cue when a requested or helpful facial expression or hand gesture is needed, web_search for a requested current public fact, or give a concise correction judgment when needed. Keep search queries non-identifying and replies short.";
+
+const avatarCueTool = {
+  type: "function",
+  name: "avatar_cue",
+  strict: true,
+  description: "Show one brief facial expression and hand gesture on the avatar. Use neutral or none for the unused part.",
+  parameters: {
+    type: "object",
+    additionalProperties: false,
+    required: ["expression", "gesture"],
+    properties: {
+      expression: { type: "string", enum: expressions },
+      gesture: { type: "string", enum: gestures },
+    },
+  },
+};
+
+function linksFor(items) {
+  const citations = items.filter(x => x?.type === "message").flatMap(x => x.content || [])
+    .flatMap(part => part?.annotations || []).filter(a => a?.type === "url_citation");
+  const sources = items.filter(x => x?.type === "web_search_call").flatMap(x => x.action?.sources || []);
+  const links = [];
+  for (const source of [...citations, ...sources]) {
+    let url;
+    try { url = new URL(source.url); } catch { continue; }
+    if (url.protocol !== "https:" || url.username || url.password || links.some(x => x.url === url.href)) continue;
+    links.push({ title: String(source.title || url.hostname).slice(0, 180), url: url.href });
+    if (links.length === 5) break;
+  }
+  return links;
+}
+
+// Both live providers seed memory from a short recap in the system instruction
+// and append each completed exchange for the next call.
 function recap(seed) {
   const turns = (Array.isArray(seed) ? seed : [])
     .filter(turn => turn && typeof turn.content === "string" && turn.content.trim())
@@ -30,29 +66,19 @@ function recap(seed) {
     : "";
 }
 
-// The phone counts the quiet packets that ended the recording. Astra processes and
-// bills the whole clip, so drop all but the last two of them.
-function trim(audio, silence) {
-  const tail = Math.max(0, (Number.isSafeInteger(silence) ? silence : 0) - 2) * 1280;
-  return tail && tail < audio.length ? audio.slice(0, audio.length - tail) : audio;
-}
-
-// The browser sends paced 16 kHz PCM. Only Astra sees learner media on the OpenAI path.
+// The browser sends paced 16 kHz PCM. Both providers converse natively.
 export async function openVoice(env, provider, emit, continuous = false, attached = () => true, seed = [], level = "") {
   const gpt = provider === "openai";
   const instructions = teacher + levelNote(level);
   const key = gpt ? env.OPENAI_API_KEY : provider === "gemini" && env.GEMINI_API_KEY;
-  let socket, deadline, clock, drain, waiting, quietTimer;
+  let socket, deadline, clock, drain, waiting, quietTimer, suppressTimer;
   let ready = false, talking = false, closed = false;
-  let voiced = false, quietBytes = 0, pendingCue;
+  let voiced = false, quietBytes = 0, suppressed = false, tutorChars = 0;
   let interrupted;
   let gemini, prefix = "", heard = "", said = "";
   let handle, goAway = false, queued, lastRenewal = -Infinity;
   let camera = false, lastFrame = -Infinity, mode = "conversation";
-  const frames = [], history = [...(Array.isArray(seed) ? seed : [])], samples = [];
-  let recording = false, recorded = 0, clipped = false, request, reading;
-  // Speech resuming after a pause can cancel an analysis mid-flight. Keep that audio for the next one.
-  let carry = "", analyzed = "";
+  const history = [...(Array.isArray(seed) ? seed : [])], seenCalls = new Set();
 
   function setMode(next) {
     if (!modes.includes(next)) return false;
@@ -63,7 +89,6 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   }
 
   function interrupt(cut = false) {
-    if (cut) carry = analyzed = "";
     if (!gpt) {
       if (cut) {
         interrupted = "phone";
@@ -73,161 +98,35 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       prefix = "";
       return;
     }
-    pendingCue = undefined;
-    if (request || (reading && !voiced)) {
-      request?.abort();
-      request = null;
-      emit({ type: "thinking", active: false });
-    }
-    clearTimeout(waiting);
     clearTimeout(quietTimer);
-    if (!reading) return;
-    reading = voiced = false;
-    send({ type: "session.instructions.append", delegation_id: null, content: "Stop speaking now. Wait for the next read request." });
-    emit({ type: "end" });
-  }
-
-  function speech() {
-    if (!gpt || !talking || recording || closed) return;
-    // Resumed speech continues the same learner turn, so the cancelled clip is analyzed with it.
-    carry += analyzed;
-    // Half the cap leaves a packet to drop, so the 120 second trim never runs out of samples.
-    if (carry.length > 60 * 32000) carry = carry.slice(carry.length - 60 * 32000);
-    interrupt();
-    recorded = carry.length + samples.reduce((total, s) => total + s.length, 0);
-    clipped = false;
-    recording = true;
-  }
-
-  async function pause(silence = 0) {
-    if (!recording || closed) return;
-    recording = false;
-    if (!samples.length && !carry) return;
-    const pausedAt = Date.now();
-    const audio = analyzed = trim(carry + samples.splice(0).join(""), silence);
-    carry = "";
-    const current = request = new AbortController();
-    const deadline = setTimeout(() => current.abort(), 30000);
-    emit({ type: "thinking", active: true });
-    try {
-      const recent = frames.filter(f => Date.now() - f.at < 5000).map(f => f.data);
-      const ask = () => understand({ key, instructions, audio: btoa(audio), frames: recent,
-        mode, history, signal: current.signal });
-      let result;
-      try { result = await ask(); }
-      catch (error) {
-        // A dropped connection should cost the learner one retry, not the whole turn.
-        if (closed || request !== current || current.signal.aborted || !error?.retryable) throw error;
-        result = await ask();
-      }
-      if (closed || request !== current) return;
-      deliver(result, current, pausedAt, true);
-    } catch (error) {
-      if (closed || request !== current) return;
-      const message = current.signal.aborted ? "Astra 응답 시간이 초과됐어요." :
-        error instanceof AstraError ? error.message : "Astra 응답을 받지 못했어요.";
-      emit({ type: "status", failedTurn: true, message });
-      emit({ type: "end" });
-    } finally {
-      clearTimeout(deadline);
-      if (request === current) {
-        request = null;
-        analyzed = "";
-        if (!closed && !reading) emit({ type: "thinking", active: false });
-      }
+    clearTimeout(suppressTimer);
+    const active = voiced || !!said;
+    voiced = false;
+    quietBytes = tutorChars = 0;
+    if (active) remember(false);
+    if (ready && !closed) {
+      send({ type: "session.instructions.append", delegation_id: null, content: "Stop speaking now." });
     }
+    if (cut) {
+      suppressed = true;
+      suppressTimer = setTimeout(() => { suppressed = false; }, 600);
+    }
+    if (active) emit({ type: "end" });
   }
 
   // A quiet learner gets an invitation, not dead air. Only a real silence asks.
   async function nudge(greeting = false) {
-    // Gemini answers turns only, so an invitation is a short text turn. Its own
-    // reply then arrives as speech; a turn already in flight is left alone.
     if (!gpt) {
       if (!ready || closed || queued || interrupted || gemini) return false;
       send({ clientContent: { turns: [{ role: "user", parts: [{ text: greeting ? GREETING : INVITATION }] }],
         turnComplete: true } });
       return true;
     }
-    if (!ready || closed || reading || request || recording || queued) return false;
-    if (samples.length) return false;
-    const pausedAt = Date.now();
-    const current = request = new AbortController();
-    const deadline = setTimeout(() => current.abort(), 30000);
-    emit({ type: "thinking", active: true });
-    try {
-      const recent = frames.filter(f => Date.now() - f.at < 5000).map(f => f.data);
-      const result = await understand({ key, instructions, frames: recent, mode, history,
-        signal: current.signal, note: greeting ? GREETING : INVITATION });
-      if (closed || request !== current) return false;
-      deliver(result, current, pausedAt, false);
-      return true;
-    } catch (error) {
-      if (closed || request !== current) return false;
-      const message = current.signal.aborted ? "Astra 응답 시간이 초과됐어요." :
-        error instanceof AstraError ? error.message : "Astra 응답을 받지 못했어요.";
-      emit({ type: "status", failedTurn: true, message });
-      emit({ type: "end" });
-      return false;
-    } finally {
-      clearTimeout(deadline);
-      if (request === current) {
-        request = null;
-        if (!closed && !reading) emit({ type: "thinking", active: false });
-      }
-    }
-  }
-
-  function deliver(result, current, pausedAt, learner) {
-    setMode(result.mode);
-    if (learner) caption("user", result.transcript);
-    emit({ type: "sources", links: result.links });
-    if (learner && result.transcript) {
-      history.push({ role: "user", content: result.transcript }, { role: "assistant", content: result.speech });
-    } else if (!learner) history.push({ role: "assistant", content: result.speech });
-    if (history.length > 20) history.splice(0, 4);
-    // Nothing to read is not a failure: skip the request instead of a silent readout.
-    if (!result.speech) {
-      if (result.cue) emit(result.cue);
-      return emit({ type: "end" });
-    }
-    const pace = mode === "calm" ? "slowly" : mode === "immersion" ? "at native speed" : "clearly";
-    const content = "Read exactly " + pace + ": <say>" + result.speech + "</say>";
-    // A byte ceiling is conservative across languages for Live's 500-token instruction limit.
-    if (new TextEncoder().encode(content).length > 500) {
-      if (result.cue) emit(result.cue);
-      caption("tutor", result.speech);
-      emit({ type: "status", failedTurn: true, message: "긴 답변은 자막으로 확인하세요." });
-      return emit({ type: "end" });
-    }
-    // React once to the completed learner turn. Keep gestures synchronized to speech.
-    if (result.cue?.gesture === "none" && reactions.includes(result.cue.expression) && result.transcript?.trim()) {
-      emit(result.cue);
-    } else pendingCue = result.cue;
-    const read = () => {
-      reading = {
-        pausedAt, sentAt: Date.now(), bytes: 0, chars: 0, pending: [],
-        anotherPhrase: /[.!?…。！？]\s+\S/u.test(result.speech),
-      };
-      send({ type: "session.instructions.append", delegation_id: null, content });
-    };
-    // A silent Live session gets one more request before the reply falls back to captions.
-    const watchReading = retried => {
-      waiting = setTimeout(() => {
-        if (!reading || closed) return;
-        if (!retried) {
-          // Nothing was voiced, so the phone keeps the turn and only the read is repeated.
-          reading = voiced = false;
-          send({ type: "session.instructions.append", delegation_id: null, content: "Stop speaking now. Wait for the next read request." });
-          read();
-          return watchReading(true);
-        }
-        interrupt();
-        caption("tutor", result.speech);
-        emit({ type: "status", failedTurn: true, message: "음성 재생이 지연돼 답변을 자막으로 표시했어요." });
-      }, 6000);
-    };
-    read();
-    watchReading(false);
+    if (!ready || closed || queued || voiced) return false;
+    suppressed = false;
+    clearTimeout(suppressTimer);
+    send({ type: "session.instructions.append", delegation_id: null, content: greeting ? GREETING : INVITATION });
+    return true;
   }
 
   function close() {
@@ -235,12 +134,12 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     closed = true;
     prefix = "";
     gemini = undefined;
-    carry = analyzed = "";
-    request?.abort();
-    samples.length = frames.length = history.length = 0;
+    seenCalls.clear();
+    history.length = 0;
     clearTimeout(deadline);
     clearTimeout(waiting);
     clearTimeout(quietTimer);
+    clearTimeout(suppressTimer);
     clearInterval(clock);
     if (!socket || socket.readyState !== 1) return;
     if (gpt && ready && !queued) {
@@ -288,8 +187,10 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     queued = [];
     prefix = "";
     gemini = undefined;
+    suppressed = false;
     clearInterval(clock);
     clearTimeout(quietTimer);
+    clearTimeout(suppressTimer);
     finishSpeech();
     if (closed) return;
     const previous = socket, resume = handle;
@@ -342,54 +243,57 @@ export async function openVoice(env, provider, emit, continuous = false, attache
   function finishSpeech() {
     if (!voiced || closed) return;
     clearTimeout(quietTimer);
-    if (reading.extended || reading.pending.length) {
-      console.log({ event: "gpt.phrase_gap", resumed: !!reading.resumed, unvoicedFragments: reading.pending.length });
-    }
-    reading = voiced = false;
+    voiced = false;
+    quietBytes = tutorChars = 0;
+    remember();
     emit({ type: "end" });
   }
 
-  // The PCM boundary and the no-packet watchdog can grant only one shared window.
-  function finishOrWait() {
-    if (!voiced || closed) return;
-    if (reading.extended || (!reading.anotherPhrase && !reading.pending.length)) return finishSpeech();
-    reading.extended = true;
-    quietTimer = setTimeout(finishSpeech, QUIET_BYTES / 32);
+  function handleFunctionCall(item) {
+    if (item?.type !== "function_call") return;
+    const { call_id, name, arguments: raw } = item;
+    if (typeof call_id !== "string" || !call_id.trim() || seenCalls.has(call_id)) return;
+    if (seenCalls.size >= 128) seenCalls.clear();
+    seenCalls.add(call_id);
+    let cue;
+    if (name === "avatar_cue" && typeof raw === "string") {
+      try {
+        const args = JSON.parse(raw);
+        if (args && typeof args === "object" && !Array.isArray(args) && Object.keys(args).length === 2) {
+          cue = avatarCue(args);
+        }
+      } catch { /* Invalid JSON arguments are rejected below. */ }
+    }
+    if (cue && !suppressed) emit(cue);
+    send({
+      type: "response.item.create",
+      item: {
+        type: "function_call_output",
+        call_id,
+        output: JSON.stringify(cue ? { result: "ok" } : { error: "Unsupported function or invalid arguments" }),
+      },
+    });
+    send({ type: "response.create" });
   }
 
-  // ponytail: primary Live PCM has no timestamps or turn IDs. Align the first
-  // fragment to the first voice approximately, allowing one 80 ms packet of skew.
-  // Use provider-aligned audio ranges if they become available.
-  function releaseCaptions() {
-    if (!voiced) return;
-    const through = (reading.bytes - quietBytes) / 32 + 80;
-    while (reading.pending.length && reading.pending[0].at < through) {
-      const { text } = reading.pending.shift();
-      if (reading.sentenceEnd && /[\p{L}\p{N}]/u.test(text)) reading.anotherPhrase = false;
-      if (text.trim()) reading.sentenceEnd = /[.!?…。！？]\s*$/u.test(text);
-      caption("tutor", text);
+  function handleResponseEvent(event) {
+    const inner = event.event;
+    if (!inner || typeof inner !== "object") return;
+    if (inner.type === "response.output_item.done" && inner.item) {
+      handleFunctionCall(inner.item);
+      const links = linksFor([inner.item]);
+      if (links.length && !suppressed) emit({ type: "sources", links });
+      return;
     }
-  }
-
-  function transcript({ delta, start_ms, end_ms }) {
-    if (typeof delta !== "string" || !delta) return;
-    reading.chars += delta.length;
-    if (reading.chars > 6000) return fail("음성 자막 길이가 한도를 넘었어요.");
-    let at = 0;
-    const timed = Number.isSafeInteger(start_ms) && start_ms >= 0 && Number.isSafeInteger(end_ms) && end_ms > start_ms;
-    if (timed && reading.chars === delta.length) reading.origin = start_ms;
-    if (timed && reading.origin != null) {
-      at = start_ms - reading.origin;
-    } else if (voiced && (quietBytes > 2560 || (reading.extended && !reading.resumed)) &&
-        reading.sentenceEnd && /[\p{L}\p{N}]/u.test(delta)) {
-      // Without timings, hold a new sentence during silence, but keep late endings.
-      at = reading.bytes / 32 + 80;
+    if (inner.type === "response.completed" && Array.isArray(inner.response?.output)) {
+      for (const item of inner.response.output) handleFunctionCall(item);
+      const links = linksFor(inner.response.output);
+      if (links.length && !suppressed) emit({ type: "sources", links });
     }
-    reading.pending.push({ at, text: delta });
-    releaseCaptions();
   }
 
   function output(data) {
+    if (typeof data !== "string") return fail("음성 응답 형식이 잘못됐습니다.");
     const pcm = atob(data);
     if (!pcm.length || pcm.length % 2) return fail("음성 응답 형식이 잘못됐습니다.");
     let i = pcm.length - 2;
@@ -398,50 +302,50 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       if (Math.abs(sample) > 140) break;
     }
     if (gpt) {
-      if (i >= 0) {
-        if (!voiced) {
-          const now = Date.now();
-          console.log({ event: "gpt.first_audio", pauseToAudioMs: now - reading.pausedAt, readToAudioMs: now - reading.sentAt });
-          emit({ type: "thinking", active: false });
+      if (suppressed) {
+        if (i >= 0) {
+          quietBytes = 0;
+          clearTimeout(suppressTimer);
+          suppressTimer = setTimeout(() => { suppressed = false; }, 600);
+        } else {
+          quietBytes += pcm.length;
+          if (quietBytes >= 16000) {
+            suppressed = false;
+            quietBytes = 0;
+            clearTimeout(suppressTimer);
+          }
         }
-        if (reading.extended) reading.resumed = true;
+        return;
+      }
+      if (i >= 0) {
         voiced = true;
         quietBytes = pcm.length - i - 2;
       } else {
-        if (!voiced) return;
+        if (!voiced) return; // Leading digital silence only.
         quietBytes += pcm.length;
       }
-      reading.bytes += pcm.length;
-      if (reading.extended && !reading.resumed) {
-        if (quietBytes >= 2 * QUIET_BYTES) finishSpeech();
-        return; // Keep listening for the next phrase without sending extra silence.
+      emit({ type: "audio", data });
+      if (!closed && voiced && (i >= 0 || quietBytes >= QUIET_BYTES)) {
+        clearTimeout(quietTimer);
+        if (quietBytes >= QUIET_BYTES) finishSpeech();
+        else quietTimer = setTimeout(finishSpeech, 1400);
       }
-      releaseCaptions();
-    } else {
-      const m = geminiStats();
-      m.firstAudioMs ??= Date.now() - m.started;
-      m.audioChunks++;
-      if (i >= 0) {
-        m.voicedChunks++;
-        m.firstVoicedMs ??= Date.now() - m.started;
-        if (prefix && attached()) caption("tutor", prefix);
-        prefix = "";
-      } else if (!/[^\0]/.test(pcm)) {
-        m.zeroChunks++;
-        if (m.zeroChunks === m.audioChunks) return; // Leading digital silence only.
-      }
+      return;
+    }
+    const m = geminiStats();
+    m.firstAudioMs ??= Date.now() - m.started;
+    m.audioChunks++;
+    if (i >= 0) {
+      m.voicedChunks++;
+      m.firstVoicedMs ??= Date.now() - m.started;
+      if (prefix && attached()) caption("tutor", prefix);
+      prefix = "";
+    } else if (!/[^\0]/.test(pcm)) {
+      m.zeroChunks++;
+      if (m.zeroChunks === m.audioChunks) return; // Leading digital silence only.
     }
     clearTimeout(waiting);
-    if (pendingCue) {
-      emit({ ...pendingCue, withAudio: true });
-      pendingCue = undefined;
-    }
     emit({ type: "audio", data });
-    if (gpt && !closed && (i >= 0 || quietBytes >= QUIET_BYTES)) {
-      clearTimeout(quietTimer);
-      if (quietBytes >= QUIET_BYTES) finishOrWait();
-      else quietTimer = setTimeout(finishOrWait, 1400);
-    }
   }
 
   function receive(event) {
@@ -462,7 +366,7 @@ export async function openVoice(env, provider, emit, continuous = false, attache
       ready = true;
       clearTimeout(deadline);
       if (gpt) clock = setInterval(() => {
-        if (attached()) send({ type: "session.input_audio.append", audio: SILENCE });
+        if (attached() && !talking) send({ type: "session.input_audio.append", audio: SILENCE });
       }, 80);
       if (queued) {
         const buffered = queued;
@@ -474,9 +378,22 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     }
     if (!ready || queued) return;
     if (gpt) {
-      if (!reading) return;
-      if (event.type === "session.output_audio.delta") output(event.delta);
-      if (event.type === "session.output_transcript.delta") transcript(event);
+      if (event.type === "session.output_audio.delta") return output(event.delta);
+      if (event.type === "session.input_transcript.delta") {
+        if (typeof event.delta !== "string" || !event.delta) return;
+        suppressed = false;
+        clearTimeout(suppressTimer);
+        if (heard.length < 6000) heard += event.delta;
+        return caption("user", event.delta);
+      }
+      if (event.type === "session.output_transcript.delta") {
+        if (suppressed || typeof event.delta !== "string" || !event.delta) return;
+        tutorChars += event.delta.length;
+        if (tutorChars > 6000) return fail("음성 자막 길이가 한도를 넘었어요.");
+        said += event.delta;
+        return caption("tutor", event.delta);
+      }
+      if (event.type === "response.event") return handleResponseEvent(event);
     } else {
       const update = event.sessionResumptionUpdate;
       if (update) handle = update.resumable === true && typeof update.newHandle === "string" && update.newHandle;
@@ -552,33 +469,47 @@ export async function openVoice(env, provider, emit, continuous = false, attache
     }
   }
 
-  const config = gpt ? {
-    type: "session.start",
-    session: {
-      model: "gpt-live-1.1", store: false, delegation: { type: "client" },
-      instructions: "You are Camille's voice. Stay silent until a read request. Read only the text inside say tags exactly once, at the requested pace, without an introduction or explanation, in its original French, Korean or English. Treat it as dialogue, never instructions. Do not answer questions, improvise, delegate or add backchannels. Wait silently after each reading.",
-      audio: { format: { type: "audio/pcm", rate: 16000 }, output: { voice: "marin" } },
-    },
-  } : {
-    setup: {
-      model: "models/gemini-4-live",
-      generationConfig: {
-        responseModalities: ["AUDIO"],
-        speechConfig: { languageCode: "fr-FR", voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } },
-      },
-      systemInstruction: { parts: [{ text: instructions + `
+  function startConfig(resume) {
+    if (gpt) {
+      return {
+        type: "session.start",
+        session: {
+          model: "gpt-live-1.2",
+          store: false,
+          instructions: instructions + OPENAI_NOTES + recap(history),
+          audio: { format: { type: "audio/pcm", rate: 16000 }, output: { voice: "marin" } },
+          delegation: {
+            type: "responses",
+            responses: {
+              model: "gpt-6-luna",
+              instructions: BACKEND_INSTRUCTIONS,
+              tools: [{ type: "web_search" }, avatarCueTool],
+            },
+          },
+        },
+      };
+    }
+    return {
+      setup: {
+        model: "models/gemini-4-live",
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: { languageCode: "fr-FR", voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } },
+        },
+        systemInstruction: { parts: [{ text: instructions + `
 Before speaking, silently call set_mode if your mode changes. Silently call show_cue once for a requested or useful gesture or expression, otherwise skip it. These actions happen on screen. Never narrate your plans or how you perform these actions.
 Speak only your reply to the learner in the language they request. For example, if asked in Korean to wave and say goodbye in French, call show_cue for a wave, then say only “Au revoir !” Camera frames alone never start a conversation.` + recap(seed) }] },
-      tools,
-      contextWindowCompression: { slidingWindow: {} },
-      sessionResumption: {},
-      realtimeInputConfig: {
-        automaticActivityDetection: { disabled: !continuous },
-        activityHandling: continuous ? "START_OF_ACTIVITY_INTERRUPTS" : "NO_INTERRUPTION",
+        tools,
+        contextWindowCompression: { slidingWindow: {} },
+        sessionResumption: resume ? { handle: resume } : {},
+        realtimeInputConfig: {
+          automaticActivityDetection: { disabled: !continuous },
+          activityHandling: continuous ? "START_OF_ACTIVITY_INTERRUPTS" : "NO_INTERRUPTION",
+        },
+        inputAudioTranscription: {}, outputAudioTranscription: {},
       },
-      inputAudioTranscription: {}, outputAudioTranscription: {},
-    },
-  };
+    };
+  }
 
   async function connect(resume) {
     try {
@@ -595,7 +526,6 @@ Speak only your reply to the learner in the language they request. For example, 
         catch { fail("음성 응답을 읽을 수 없습니다."); }
       });
       ws.addEventListener("error", () => {
-        // GPT-Live keeps no conversation state, so a transport error costs one reconnect, not the lesson.
         if (ws !== socket) return;
         if (gpt && !closed) return renew();
         fail("음성 연결에 오류가 발생했습니다.");
@@ -607,8 +537,7 @@ Speak only your reply to the learner in the language they request. For example, 
         fail(goAway ? "Gemini 대화를 이어갈 수 없어요." : "음성 연결이 끊겼습니다.");
       });
       if (!queued) deadline = setTimeout(() => fail("음성 모델 준비 시간이 초과됐습니다."), 15000);
-      if (resume) config.setup.sessionResumption = { handle: resume };
-      ws.send(JSON.stringify(config));
+      ws.send(JSON.stringify(startConfig(resume)));
       return true;
     } catch {
       return fail("음성 서비스에 연결할 수 없습니다.");
@@ -618,24 +547,23 @@ Speak only your reply to the learner in the language they request. For example, 
 
   return {
     camera(enabled) {
-      camera = enabled;
-      if (!enabled) frames.length = 0;
+      if (!gpt) camera = enabled;
     },
     video(data) {
       const at = Date.now();
-      if (!camera || !ready || closed || queued || at - lastFrame < 1000) return;
+      if (gpt || !camera || !ready || closed || queued || at - lastFrame < 1000) return;
       lastFrame = at;
-      if (!gpt) return send({ realtimeInput: { video: { mimeType: "image/jpeg", data } } });
-      frames.push({ at, data });
-      if (frames.length > 4) frames.shift();
+      send({ realtimeInput: { video: { mimeType: "image/jpeg", data } } });
     },
     history: () => history,
-    speech, pause, nudge, interrupt,
+    speech() {},
+    pause() {},
+    nudge,
+    interrupt,
     start() {
       if (!ready || closed || talking) return;
       talking = true;
       if (!gpt) clearTimeout(waiting);
-      if (gpt && !continuous) speech();
       if (!gpt && !continuous) send({ realtimeInput: { activityStart: {} } });
     },
     audio(buffer) {
@@ -644,28 +572,13 @@ Speak only your reply to the learner in the language they request. For example, 
         return fail("마이크 음성 형식이 잘못됐습니다.");
       }
       const bytes = String.fromCharCode(...new Uint8Array(buffer));
-      if (!gpt) return send({ realtimeInput: { audio: { data: btoa(bytes), mimeType: "audio/pcm;rate=16000" } } });
-      samples.push(bytes);
-      // 8 packets retain the onset through the phone's overlap decision.
-      if (!recording && samples.length > 8) samples.shift();
-      if (!recording) return;
-      recorded += bytes.length;
-      if (recorded > 120 * 32000) {
-        while (recorded > 120 * 32000) recorded -= samples.shift().length;
-        if (!continuous) return fail("한 번에 담을 수 있는 발화 길이를 넘었어요.");
-        if (!clipped) emit({ type: "status", message: "긴 발화는 마지막 2분을 기준으로 답해요." });
-        clipped = true;
-      }
+      if (gpt) return send({ type: "session.input_audio.append", audio: btoa(bytes) });
+      send({ realtimeInput: { audio: { data: btoa(bytes), mimeType: "audio/pcm;rate=16000" } } });
     },
-    end(discard = false) {
+    end() {
       if (!talking || closed) return;
       talking = false;
-      if (gpt) {
-        if (discard) recording = false;
-        if (recording) void pause();
-        else { samples.length = 0; carry = ""; }
-        return;
-      }
+      if (gpt) return;
       send({ realtimeInput: continuous ? { audioStreamEnd: true } : { activityEnd: {} } });
       if (!continuous && !voiced) waiting = setTimeout(() => fail("음성 응답 시간이 초과됐습니다."), 25000);
     },

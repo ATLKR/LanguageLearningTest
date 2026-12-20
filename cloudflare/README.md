@@ -2,7 +2,8 @@
 
 The deployed app. One Worker at `https://learning.allenlabs.org` serves the
 practice page, the Allen Labs SSO session, the Colab GPU grant, and the voice
-WebSocket that drives the avatar. Entry point: `index.worker.js`.
+WebSocket (`gpt-live-1.2` native voice with `gpt-6-luna` delegation, or Gemini 4 Live) that drives the avatar,
+and the writing-correction endpoint. Entry point: `index.worker.js`.
 
 The avatar engine itself is not here. `colab/` runs the face on a Colab GPU and
 this worker only hands out the grant it needs; see [`../colab/README.md`](../colab/README.md).
@@ -38,10 +39,11 @@ Everything outside `/healthz`, `/robots.txt`, `/practice/*`, `/auth/*` and
 | `/auth/logout` | GET | 302 to `/`, clears the session and both Colab cookies |
 | `/colab/login` | GET | Start the Google grant flow (`prompt=consent`, `login_hint`) |
 | `/colab/callback` | GET | Seal the link cookie, store the owner copy in KV |
-| `/api/options` | GET | `{owner,openai,gemini,colab,linked,renewable}`; non-owner gets `owner:false` |
+| `/api/options` | GET | `{owner,openai,gemini,colab,linked,writing,renewable}`; non-owner gets `owner:false` |
 | `/api/diagnostics` | GET | Runtime report from the Durable Object |
 | `/api/live` | WebSocket | `?provider=openai\|gemini&gpu=0\|1&continuous=0\|1[&level=][&memory=0\|1][&room=][&resume=1]` |
 | `/api/live/stop` | POST | `?room=` |
+| `/api/writing` | POST | JSON `{text,topic?,level?}`; TCF writing correction via Astra, owner-only, same Origin guard as the socket; nothing stored server-side |
 | `/api/cache/lips` | GET | Pinned lipsync weights; needs a 3-minute sealed token, not the session |
 
 A voice socket needs `provider` to be configured and, when `gpu=1` without
@@ -65,7 +67,9 @@ Bindings (`wrangler.worker.toml`):
 - `[[routes]]` — custom domain `learning.allenlabs.org`
 
 Vars: `PUBLIC_ORIGIN`, `SELF_URL`, `AUTH_ISSUER`, `AUTH_SCOPES`,
-`WAKE_COOLDOWN=300`, `COLAB_GPU=T4`, `GPU_IDLE_MINUTES=15`.
+`WAKE_COOLDOWN=300`, `COLAB_GPU=T4`, `GPU_IDLE_MINUTES=15`,
+`API_DAILY_MINUTES=30`, `WRITING_DAILY_MAX=5` (daily paid-usage caps per
+Seoul day; counters in KV under `usage:v1:<date>`, seconds and counts only).
 
 Secrets, as deployed: `SSO_CLIENT_ID`, `SESSION_SECRET`, `OWNER_EMAIL`,
 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_OWNER_EMAIL`,
@@ -132,7 +136,7 @@ Both fail against the previous allow-list.
 ## Tests
 
 ```
-cd cloudflare && node --test src/
+cd cloudflare && bun install --frozen-lockfile && node --test "src/*.test.mjs"
 ```
 
 The suite covers auth, the Colab link, the cache route, the Durable Object, and

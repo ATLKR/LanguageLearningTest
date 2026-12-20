@@ -5,9 +5,10 @@ const status = text => { $('status').textContent = text }
 const TAB = document.title
 const tab = text => { document.title = text || TAB }
 const choice = () => document.querySelector('input[name=model]:checked')
-let active, parked, scene, preview, speed = 1, gpuReady = false
+let active, parked, scene, preview, speed = 1, gpuReady = false, gpuWarm = null, gpuPoll = null
 const roomKey = 'camille.room', recapKey = 'camille.recap', levelKey = 'camille.level'
 const talkKey = 'camille.talk', keepKey = 'camille.keep', captionsKey = 'camille.captions'
+const writingKey = 'camille.writing', gpuKey = 'camille.gpu'
 const speedKey = 'camille.speed', speeds = [1, .75]
 const levels = ['a1', 'b1', 'b2'], levelNames = { a1:'A1–A2', b1:'B1', b2:'B2–C1' }
 const level = () => document.querySelector('input[name=level]:checked')?.value || 'a1'
@@ -341,6 +342,151 @@ function saveRecap(entry) {
   showRecap(entry, true)
 }
 
+// Writing is the weak skill, so it gets its own daily record: counts only,
+// never the text, and only while the record switch is on. The 12-week
+// judgement needs numbers (how often, how long, which error repeats),
+// not a feeling of having studied.
+const errorNames = { agreement:'성·수 일치', conjugation:'동사 활용', tense:'시제',
+  spelling:'철자', vocabulary:'어휘·관사·전치사', syntax:'어순·누락' }
+function writingEntries() {
+  let all = []
+  try { all = JSON.parse(localStorage.getItem(writingKey)) || [] } catch { all = [] }
+  return (Array.isArray(all) ? all : []).filter(entry => entry && entry.at)
+}
+function showWritingLog() {
+  const all = writingEntries()
+  if (!all.length) { $('writingLog').textContent = ''; return }
+  const day = at => new Date(at).toDateString()
+  const today = all.filter(entry => day(entry.at) === day(Date.now()))
+  const week = all.filter(entry => Date.now() - entry.at < 7 * 24 * 60 * 60 * 1000)
+  const counts = {}
+  for (const entry of week) for (const [type, n] of Object.entries(entry.errors || {})) {
+    counts[type] = (counts[type] || 0) + n
+  }
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]
+  $('writingLog').textContent =
+    '오늘 ' + today.length + '번 · ' + today.reduce((sum, e) => sum + (e.words || 0), 0) + '단어' +
+    ' / 이번 주 ' + week.length + '번' +
+    (top ? ' · 가장 잦은 오류: ' + (errorNames[top[0]] || top[0]) + ' ' + top[1] + '회' : '')
+}
+function saveWritingLog(result) {
+  if (!$('keepTalk').checked) return
+  const errors = {}
+  for (const item of result.corrections || []) errors[item.type] = (errors[item.type] || 0) + 1
+  const all = writingEntries()
+  all.push({ at: Date.now(), words: result.words || 0, estimate: result.estimate, errors })
+  try { localStorage.setItem(writingKey, JSON.stringify(all.slice(-90))) } catch { /* Storage is optional. */ }
+  showWritingLog()
+}
+function writingWords() {
+  const text = $('writingText').value || ''
+  return text.trim() ? text.trim().split(/\s+/).length : 0
+}
+function showWritingCount() {
+  $('writingCount').textContent = writingWords() + '단어 · 목표 120~180단어'
+}
+
+function restoreGpu() {
+  let saved
+  try { saved = localStorage.getItem(gpuKey) } catch { return }
+  if (saved === '1') $('gpu').checked = true
+}
+
+function saveGpu() {
+  try { localStorage.setItem(gpuKey, $('gpu').checked ? '1' : '0') } catch { /* Storage is optional. */ }
+}
+
+function showGpuStatus() {
+  const el = $('gpuStatus')
+  const wantsGPU = $('gpu').checked
+  if (!wantsGPU || !gpuReady || !gpuWarm || gpuWarm.state === 'idle') {
+    el.hidden = true
+    el.textContent = ''
+    el.removeAttribute('data-state')
+    return
+  }
+  el.hidden = false
+  el.setAttribute('data-state', gpuWarm.state)
+  if (gpuWarm.state === 'ready') {
+    el.textContent = 'GPU 준비 완료 · 바로 시작할 수 있어요.'
+  } else if (gpuWarm.state === 'warming') {
+    el.textContent = gpuWarm.message ? 'GPU 준비 중 · ' + gpuWarm.message : 'GPU를 미리 준비하고 있어요.'
+  } else {
+    el.textContent = gpuWarm.message || 'GPU를 미리 준비하지 못했어요. 수업을 시작할 때 다시 시도해요.'
+  }
+}
+
+function stopGpuPoll() {
+  clearTimeout(gpuPoll)
+  gpuPoll = null
+}
+
+function scheduleGpuPoll(ms) {
+  stopGpuPoll()
+  if (active || parked || !gpuReady || !$('gpu').checked || document.hidden) return
+  gpuPoll = setTimeout(() => { gpuPoll = null; pollGpuStatus() }, ms)
+}
+
+function applyGpuStatus(data) {
+  if (!data || typeof data.state !== 'string' || active || parked) return
+  gpuWarm = data.state === 'idle' ? null : data
+  showGpuStatus()
+  update()
+  if (data.state === 'warming') scheduleGpuPoll(3000)
+  else if (data.state === 'ready') {
+    const left = data.warmUntil ? data.warmUntil - Date.now() + 1000 : 30000
+    scheduleGpuPoll(Math.min(30000, Math.max(3000, left)))
+  } else stopGpuPoll()
+}
+
+async function pollGpuStatus() {
+  if (active || parked || !gpuReady || !$('gpu').checked || document.hidden) return
+  try {
+    const r = await fetch('/api/gpu/status', { cache: 'no-store' })
+    if (!r.ok || active || parked || !$('gpu').checked) return
+    applyGpuStatus(await r.json().catch(() => null))
+  } catch {
+    if (gpuWarm?.state === 'warming') scheduleGpuPoll(5000)
+  }
+}
+
+async function warmGpu() {
+  if (active || parked || !gpuReady || !$('gpu').checked || document.hidden) return
+  stopGpuPoll()
+  gpuWarm = { state: 'warming', message: 'Colab GPU 준비 요청 중' }
+  showGpuStatus()
+  update()
+  try {
+    const r = await fetch('/api/gpu/warm', { method: 'POST', cache: 'no-store' })
+    if (active || parked || !$('gpu').checked) return
+    const data = await r.json().catch(() => null)
+    if (!r.ok) {
+      if (data?.state === 'error' || data?.message) {
+        return applyGpuStatus({ state: 'error', message: data.message })
+      }
+      gpuWarm = null
+      showGpuStatus()
+      update()
+      return
+    }
+    applyGpuStatus(data)
+  } catch {
+    if (!active && !parked && $('gpu').checked) {
+      applyGpuStatus({ state: 'error', message: 'GPU 준비 상태를 확인하지 못했어요.' })
+    }
+  }
+}
+
+function releaseWarmGpu(keepalive = false) {
+  stopGpuPoll()
+  const hadWarm = gpuWarm && (gpuWarm.state === 'warming' || gpuWarm.state === 'ready')
+  gpuWarm = null
+  showGpuStatus()
+  update()
+  if (!hadWarm || active || parked) return
+  fetch('/api/gpu/release', { method: 'POST', keepalive, cache: 'no-store' }).catch(() => {})
+}
+
 function update() {
   const model = choice()
   const wantsGPU = $('gpu').checked
@@ -350,17 +496,21 @@ function update() {
     $('gpuNote').textContent = ($('link').hidden ? 'Colab을 사용할 수 없어요.' : '정밀 립싱크는 Colab Pro와 Google 연결이 필요해요.') +
       (wantsGPU ? ' 기본 수업을 시작하려면 정밀 립싱크를 꺼 주세요.' : '')
   }
+  showGpuStatus()
   $('credits').hidden = !wantsGPU || !gpuReady
   $('gpuNote').hidden = !wantsGPU && !$('gpu').disabled
   $('finishSaved').hidden = !parked?.unavailable
   $('begin').disabled = !!parked?.unavailable || !model || model.disabled ||
     (wantsGPU && (!gpuReady || $('gpu').disabled || !$('balance').checked))
   $('check').disabled = $('begin').disabled || !$('sample').files?.[0]
-  $('check').textContent = (model?.value === 'openai' ? 'Astra + GPT-Live' : 'Gemini 4 Live') +
+  $('check').textContent = (model?.value === 'openai' ? 'GPT-Live-1.2' : 'Gemini 4 Live') +
     (wantsGPU ? ' + GPU' : '') + ' 점검 시작 (유료)'
-  $('begin').textContent = wantsGPU ? 'GPU 켜고 수업 시작' : '수업 시작'
+  $('begin').textContent = !wantsGPU ? '수업 시작'
+    : gpuWarm?.state === 'ready' ? 'GPU 준비 완료 · 수업 시작'
+    : gpuWarm?.state === 'warming' ? 'GPU 준비 중 · 수업 시작'
+    : 'GPU 켜고 수업 시작'
   $('cost').textContent = (model?.value === 'openai'
-    ? '말을 마치면 Astra가 음성·영상을 분석한 뒤 GPT-Live가 답변을 읽어요. 두 모델과 검색은 별도 과금돼요.'
+    ? 'GPT-Live-1.2로 실시간 음성 수업해요. 필요할 때만 백엔드 모델과 검색이 쓰이며 사용량에 따라 과금돼요.'
     : 'Gemini 4 Live로 수업해요. 음성·영상과 검색은 사용량에 따라 과금돼요.') + (wantsGPU
       ? ' 다른 앱으로 전환해도 GPU 준비와 단위 사용은 계속돼요. 10분 안에 돌아오면 같은 수업에 다시 연결돼요.'
       : ' 화면을 벗어나면 통화가 끝나요.')
@@ -391,6 +541,12 @@ async function loadOptions() {
       return status('')
     }
     $('settings').hidden = $('preview').hidden = $('diagnostics').hidden = false
+    $('writingCheck').disabled = options.writing !== true
+    if (options.usage) {
+      $('usageLine').textContent = '오늘 API 수업 ' +
+        Math.floor(options.usage.voiceSeconds / 60) + '/' + Math.round(options.usage.capSeconds / 60) +
+        '분 · 쓰기 교정 ' + options.usage.writing + '/' + options.usage.writingMax + '회'
+    }
     const missing = []
     for (const radio of document.querySelectorAll('input[name=model]')) {
       radio.disabled = options[radio.value] !== true
@@ -404,7 +560,7 @@ async function loadOptions() {
     gpuReady = options.colab === true && options.linked === true
     $('gpu').disabled = !gpuReady
     $('gpuNote').textContent = (options.renewable ? '' : '장시간 사용하려면 아래에서 Google 연결을 갱신하세요. ') +
-      'Colab Pro 컴퓨팅 단위를 쓰고, 15분 넘게 조용하면 GPU만 스스로 반납해요.'
+      'Colab Pro 컴퓨팅 단위를 쓰고, 미리 켠 GPU는 10분 안에 시작하지 않거나 15분 넘게 조용하면 스스로 반납해요.'
     try {
       const saved = JSON.parse(sessionStorage.getItem(roomKey))
       if (['openai','gemini'].includes(saved?.provider) && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(saved.room)) {
@@ -418,11 +574,18 @@ async function loadOptions() {
     }
     status(choice() ? '' : '연결된 대화 모델이 없어요.')
     resume()
+    if (!active && !parked && gpuReady && $('gpu').checked && !document.hidden) warmGpu()
   } catch {
     status('설정을 불러오지 못했어요. 로그인 상태를 확인하고 새로고침하세요.')
   }
 }
 $('setup').onchange = update
+$('gpu').onchange = () => {
+  saveGpu()
+  update()
+  if ($('gpu').checked && gpuReady && !active && !parked) warmGpu()
+  else if (!$('gpu').checked && !active && !parked) releaseWarmGpu()
+}
 $('sample').onchange = () => {
   clearCheckResult()
   update()
@@ -431,6 +594,7 @@ restoreLevel()
 restoreSpeed()
 restoreTalk()
 restoreCaptions()
+restoreGpu()
 showRecap()
 $('keepTalk').onchange = () => {
   const keep = $('keepTalk').checked
@@ -439,20 +603,73 @@ $('keepTalk').onchange = () => {
     else {
       localStorage.setItem(keepKey, '0')
       localStorage.removeItem(talkKey)
+      localStorage.removeItem(writingKey)
     }
   } catch { /* Storage is optional. */ }
   if (keep) showTalk()
-  else $('lastTalk').textContent = ''
+  else { $('lastTalk').textContent = ''; showWritingLog() }
   $('remember').hidden = keep || $('recap').hidden
 }
 $('remember').onclick = () => {
   $('keepTalk').checked = true
   $('keepTalk').onchange()
 }
+showWritingLog()
+showWritingCount()
+$('writingText').oninput = showWritingCount
+$('writingCheck').onclick = async () => {
+  const button = $('writingCheck')
+  if (button.disabled) return
+  const text = ($('writingText').value || '').trim()
+  if (text.length < 20) {
+    $('writingResult').textContent = '교정할 글이 너무 짧아요. 최소 두세 문장은 써 주세요.'
+    return
+  }
+  button.disabled = true
+  button.textContent = '교정 중…'
+  try {
+    const response = await fetch('/api/writing', {
+      method: 'POST', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, topic: $('writingTopic').value || '', level: level() }),
+    })
+    const result = await response.json().catch(() => null)
+    if (!response.ok || !result) {
+      $('writingResult').textContent = result?.error === 'writing_quota'
+        ? 'OpenAI API 잔액 또는 할당량을 확인하세요.'
+        : result?.error === 'daily_cap'
+          ? '오늘 쓰기 교정 상한을 다 썼어요. 내일 다시 해 주세요.'
+          : '교정을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.'
+      return
+    }
+    const lines = ['현재 수준 추정: ' + String(result.estimate || '').toUpperCase() +
+      ' · ' + result.words + '단어 · 오류 ' + result.corrections.length + '개', '']
+    for (const item of result.corrections) {
+      lines.push('· [' + (errorNames[item.type] || item.type) + '] ' +
+        item.original + ' → ' + item.corrected)
+      lines.push('  ' + item.note)
+    }
+    if (!result.corrections.length) lines.push('· 고칠 오류가 없어요.')
+    lines.push('', '고친 글:', result.correctedText, '',
+      '다음에 고칠 한 가지: ' + result.nextFocus, '',
+      '틀린 문장만 다시 써 보세요. 그게 오늘 쓰기의 마무리예요.')
+    $('writingResult').textContent = lines.join('\n')
+    saveWritingLog(result)
+  } catch {
+    $('writingResult').textContent = '교정을 받지 못했어요. 연결을 확인하고 다시 시도해 주세요.'
+  } finally {
+    button.disabled = false
+    button.textContent = '교정받기 (유료)'
+  }
+}
 loadOptions()
 
 const connections = {
   'lesson.start':'수업 시작', 'lesson.allocating':'GPU 할당 요청', 'lesson.allocated':'GPU 할당 완료',
+  'lesson.gpu_warm_start':'GPU 미리 켜기 시작', 'lesson.gpu_warm':'GPU 대기 유지',
+  'lesson.gpu_reused':'준비된 GPU 바로 사용', 'lesson.gpu_joined':'준비 중인 GPU 이어받기',
+  'lesson.gpu_warm_expired':'미사용 GPU 자동 반납', 'lesson.gpu_lost':'GPU 연결 끊김',
+  'lesson.gpu_fallback':'GPU 새로 할당',
   'lesson.gpu_ready':'얼굴 준비 완료', 'lesson.gpu_error':'GPU 준비 실패', 'lesson.voice_ready':'음성 연결 완료',
   'lesson.voice_lost':'음성 연결 끊김', 'lesson.detach':'재연결 대기', 'lesson.resume':'수업 재연결',
   'lesson.finish':'수업 종료', 'lesson.expired':'복귀 시간 만료', 'lesson.alarm':'예약 점검',
@@ -554,7 +771,7 @@ function stop(message, replaced = false) {
         return name + ' (첫 답변 음성 수신 ' + when + ')'
       })
       lines.push('수준 · ' + (levelNames[s.stage] || 'A1–A2'),
-        (s.provider === 'openai' ? 'Astra + GPT-Live' : 'Gemini 4 Live') + ' · 보낸 도형 ' + q.shape,
+        s.provider === 'openai' ? 'GPT-Live-1.2 · 음성 전용' : 'Gemini 4 Live · 보낸 도형 ' + q.shape,
         '답변 자막 · ' + ($('tutor').textContent || '없음'), '동작 신호 · ' + ([...q.gestures].join(', ') || '없음'),
         '표정 신호 · ' + (expressions.join(', ') || '없음'),
         '재생 완료 분량 ' + q.played.toFixed(2) + '초')
@@ -562,11 +779,9 @@ function stop(message, replaced = false) {
         const {arrival, scheduled, drift} = q.first
         lines.push(`마지막 음성 감지 → 첫 답변 음성 수신 ${Math.round(arrival - q.lastVoice)}ms` +
           ` · 재생 시작 예상 ${Math.round(scheduled - q.lastVoice)}ms (스피커 출력 지연 제외)`)
-        const sent = q.pause ?? q.end
-        if (sent != null) {
-          const event = q.pause != null ? '발화 멈춤' : '입력 종료'
-          const order = arrival < sent ? '전' : '후'
-          lines.push(`${Math.round(sent - q.lastVoice)}ms 후 ${event} 신호 전송 · 전송 ${Math.round(Math.abs(arrival - sent))}ms ${order} 수신` +
+        if (q.end != null) {
+          const order = arrival < q.end ? '전' : '후'
+          lines.push(`${Math.round(q.end - q.lastVoice)}ms 후 입력 종료 신호 전송 · 전송 ${Math.round(Math.abs(arrival - q.end))}ms ${order} 수신` +
             ` · 재생 대기 ${Math.round(scheduled - arrival)}ms`)
         }
         if (Math.abs(drift) >= 40) lines.push(`오디오 시계 ${Math.abs(drift)}ms ${drift > 0 ? '느림' : '빠름'}`)
@@ -597,6 +812,7 @@ function stop(message, replaced = false) {
     saveTalk(s)
   }
   const offline = s.ws?.readyState !== WebSocket.OPEN
+  const hadReady = !!s.rate
   if (active) disconnect(s, 'stop')
   if (s.room) {
     try { sessionStorage.removeItem(roomKey) } catch {}
@@ -619,6 +835,14 @@ function stop(message, replaced = false) {
   if (inside && !document.hidden) $('begin').focus({ preventScroll: true })
   tab('')
   $('balance').checked = false
+  const keptWarm = s.gpu && !replaced && !offline && hadReady
+  if (keptWarm) {
+    gpuWarm = { state: 'ready', message: 'GPU 준비 완료' }
+    scheduleGpuPoll(3000)
+  } else {
+    gpuWarm = null
+    stopGpuPoll()
+  }
   update()
   clock(0)
   status(message)
@@ -684,11 +908,29 @@ function leave() {
   clearCheckResult()
   $('check').disabled = true
 }
-window.addEventListener('pagehide', leave)
-window.addEventListener('pageshow', resume)
-document.addEventListener('visibilitychange', () => document.hidden ? leave() : resume())
+window.addEventListener('pagehide', () => {
+  leave()
+  if (!active && !parked) releaseWarmGpu(true)
+})
+window.addEventListener('pageshow', event => {
+  resume()
+  if (event?.persisted && !active && !parked && gpuReady && $('gpu').checked && !document.hidden) warmGpu()
+})
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    stopGpuPoll()
+    leave()
+  } else {
+    resume()
+    if (!active && !parked && gpuReady && $('gpu').checked &&
+        gpuWarm && (gpuWarm.state === 'warming' || gpuWarm.state === 'ready')) pollGpuStatus()
+  }
+})
 $('finishSaved').onclick = $('finish').onclick = () => stop(active?.check ? '점검을 중지했어요.' : '연습을 마쳤어요.')
-$('logout').onclick = () => stop('연습을 마쳤어요.')
+$('logout').onclick = () => {
+  stop('연습을 마쳤어요.')
+  releaseWarmGpu(true)
+}
 
 function clock(seconds) {
   const mm = String(Math.floor(seconds / 60)).padStart(2, '0')
@@ -707,7 +949,7 @@ function controls(s) {
   $('cut').hidden = !playing && !s.thinking && !s.turn
   $('cutLabel').textContent = s.thinking ? '답변 취소' : '말 끊기'
   $('talk').disabled = !s.rate || s.asking
-  $('camera').disabled = !s.rate
+  $('camera').disabled = !s.rate || s.provider === 'openai'
   $('talk').textContent = s.muted ? '마이크 켜기' : '음소거'
   $('talk').classList.toggle('muted', s.muted)
   $('repeat').disabled = playing || s.turn || s.thinking || !s.chunks.length
@@ -723,7 +965,7 @@ function controls(s) {
 
 function send(s, type, fields) {
   if (s.ws.readyState !== WebSocket.OPEN) return
-  if (s.check && (type === 'pause' || type === 'end')) s.check[type] = performance.now()
+  if (s.check && type === 'end') s.check.end = performance.now()
   s.ws.send(JSON.stringify({type, ...fields}))
 }
 
@@ -738,7 +980,7 @@ function cameraOff(s, message) {
   $('camera').classList.remove('sharing')
   $('cameraNote').textContent = (message ? message + ' ' : '') + (s.provider === 'gemini'
     ? '카메라를 켜면 Google에 초당 최대 한 장을 보내요.'
-    : '카메라를 켜면 말할 때 최근 화면을 Astra에 보내요.')
+    : 'GPT-Live-1.2는 음성 전용이에요. 카메라는 Gemini 4 Live에서 켤 수 있어요.')
   if (camera?.enabled) send(s, 'camera', {enabled:false})
 }
 
@@ -762,7 +1004,7 @@ function shareFrame(s) {
 
 $('camera').onclick = async () => {
   const s = active
-  if (!s?.rate || s.check) return
+  if (!s?.rate || s.check || s.provider === 'openai') return
   if (s.camera) return cameraOff(s)
   const camera = s.camera = {}
   const view = $('selfView')
@@ -786,9 +1028,7 @@ $('camera').onclick = async () => {
     camera.enabled = true
     $('camera').textContent = '카메라 끄기'
     $('camera').classList.toggle('sharing', true)
-    $('cameraNote').textContent = s.provider === 'gemini'
-      ? 'Google에 영상 공유 중 · 음소거해도 계속돼요.'
-      : 'Astra에 발화별 최근 영상 공유 · 음소거와 별개예요.'
+    $('cameraNote').textContent = 'Google에 영상 공유 중 · 음소거해도 계속돼요.'
     send(s, 'camera', {enabled:true})
     shareFrame(s)
     if (s.camera === camera) camera.timer = setInterval(() => shareFrame(s), 1050)
@@ -871,7 +1111,7 @@ function interrupt(s) {
   s.next = s.output = 0
   s.turn = s.replay = false
   s.nextUser = s.nextTutor = false
-  s.cue = s.pendingCue = null
+  s.cue = null
   if (s.check) {
     if (s.check.clip?.started) s.check.clip.stop()
     s.check.first = null
@@ -914,16 +1154,6 @@ function micPacket(s, data) {
   let energy = 0
   for (const value of samples) energy += value * value
   s.input = Math.sqrt(energy / samples.length) / 32768
-  // ponytail: calibrate steady room noise only. Variable background speech needs a dedicated VAD.
-  if (s.provider === 'openai' && !s.sources.size) {
-    const room = s.noiseWindow
-    room.push(s.input)
-    if (room.length === 25) {
-      const floor = Math.min(...room)
-      if (floor < .06 && Math.max(...room) < floor * 1.5) s.noise = floor
-      room.length = 0
-    }
-  }
   const speech = s.input > Math.max(.022, s.noise * 3, s.output * .3)
   // A packet is 40 ms of 16 kHz audio: the only honest clock for talking time.
   if (speech) s.talkMe += 40
@@ -948,37 +1178,15 @@ function micPacket(s, data) {
   const direct = s.voiced >= 3 && (s.replay || s.voiced > window.length || s.input > s.level * 1.25)
   const bargeIn = speech && voiced >= 3 && (direct || sustained)
   duck(s, !bargeIn && voiced >= 3)
-  if (s.provider === 'openai') {
-    if (!s.recording && (bargeIn || (!s.ducked && s.voiced >= 3))) {
-      s.recording = true
-      if (!overlap && s.cue?.gesture === 'none') s.cue = null
-      send(s, 'speech')
-    }
-    // The paid one-shot check replays a fixed clip, so it keeps its calibrated
-    // 960 ms. A live lesson ends the turn earlier; the Worker keeps the cancelled clip.
-    const pause = s.mode === 'calm' ? 35 : s.mode === 'immersion' ? 16 : s.check ? 24 : 18
-    if (s.recording && s.silence >= pause) {
-      s.recording = false
-      send(s, 'pause', {silence: s.silence})
-    }
-  }
   const now = s.ctx.currentTime
   const q = s.check
-  if (q && speech && (bargeIn || (!overlap && (s.voiced >= 3 || (q.lastVoice != null && q.pause == null && !q.played))))) {
+  if (q && speech && (bargeIn || (!overlap && (s.voiced >= 3 || (q.lastVoice != null && !q.played))))) {
     // Discard a completed greeting or backchannel. Active playback follows normal barge-in.
-    if (!overlap && (q.lastVoice == null || q.played || q.expressions.size || s.cue || s.pendingCue || $('tutor').textContent)) interrupt(s)
+    if (!overlap && (q.lastVoice == null || q.played || q.expressions.size || s.cue || $('tutor').textContent)) interrupt(s)
     q.lastVoice = s.voiceAt
     q.audioAt = now
-    q.pause = null
   }
-  if (bargeIn) {
-    if (s.provider === 'gemini') return cutReply(s)
-    if (!s.replay) {
-      send(s, 'interrupt')
-      s.quietUntil = now + .2
-    }
-    interrupt(s)
-  } else if (speech && now < s.quietUntil) s.quietUntil = now + .2
+  if (bargeIn) return cutReply(s)
 }
 
 function micUnavailable(s, message) {
@@ -1031,8 +1239,6 @@ function micMeter(s) {
 function setMuted(s, muted) {
   clearOverlap(s)
   s.silent = s.muted = muted
-  s.noiseWindow = []
-  s.recording = false
   s.voiced = s.silence = 0
   s.input = 0
   s.track.enabled = !muted
@@ -1359,11 +1565,6 @@ function play(s, buf, id, arrival) {
       q.clip?.stop()
     }
   }
-  if (s.pendingCue && !s.replay) {
-    // Let the face anticipate the first spoken sound by up to two 40 ms frames.
-    s.cue = { ...s.pendingCue, at:performance.now() + Math.max(0, (start - s.ctx.currentTime) * 1000 - 80) }
-    s.pendingCue = null
-  }
   src.onended = () => {
     if (active !== s || !s.sources.delete(src)) return
     if (q) q.played += buf.duration / rate
@@ -1398,9 +1599,7 @@ function receive(s, msg) {
   const now = s.ctx.currentTime
   switch (msg.type) {
     case 'cue':
-      // An early Astra reaction may still be in flight after a cut or a new utterance.
-      if (s.provider === 'openai' && !msg.withAudio && msg.gesture === 'none' && (!s.thinking || s.recording)) break
-      if (!s.skipTurn && now >= s.quietUntil) {
+      if (!s.skipTurn) {
         const cue = {expression:msg.expression, gesture:msg.gesture}
         if (s.check) {
           if (['wave','one','two','three','open_palm','thumbs_up'].includes(msg.gesture)) s.check.gestures.add(msg.gesture)
@@ -1408,16 +1607,13 @@ function receive(s, msg) {
           if (['smile','amused','sympathetic','surprised','curious','nod'].includes(msg.expression) &&
               !s.check.expressions.has(msg.expression)) s.check.expressions.set(msg.expression, performance.now())
         }
-        if (msg.withAudio && s.provider === 'openai') s.pendingCue = cue
-        else {
-          s.cue = {...cue, at:performance.now()}
-          if (scene && !s.sources.size && !s.replay && !document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-            // Cover a 1.6 s voice lead, 220 ms GPU buffer and first syllables.
-            if (!s.turn && cue.gesture === 'none' &&
-                ['smile','amused','sympathetic'].includes(cue.expression)) s.cue.until = s.cue.at + 2200
-            if (s.check?.lastVoice != null && s.muted && s.silence > 0) s.check.clip?.include()
-            watchVideo(s, now, true)
-          }
+        s.cue = {...cue, at:performance.now()}
+        if (scene && !s.sources.size && !s.replay && !document.hidden && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          // Cover a 1.6 s voice lead, 220 ms GPU buffer and first syllables.
+          if (!s.turn && cue.gesture === 'none' &&
+              ['smile','amused','sympathetic'].includes(cue.expression)) s.cue.until = s.cue.at + 2200
+          if (s.check?.lastVoice != null && s.muted && s.silence > 0) s.check.clip?.include()
+          watchVideo(s, now, true)
         }
       }
       break
@@ -1476,7 +1672,7 @@ function receive(s, msg) {
       }
       break
     case 'caption': {
-      if (!['user','tutor'].includes(msg.role) || (msg.role === 'tutor' && (s.skipTurn || now < s.quietUntil))) break
+      if (!['user','tutor'].includes(msg.role) || (msg.role === 'tutor' && s.skipTurn)) break
       // ponytail: without transcript turn IDs, append late fragments through
       // queued playback unless a new PCM packet has reopened the stream.
       const queuedTail = !s.turn && s.sources.size
@@ -1509,7 +1705,7 @@ function receive(s, msg) {
         $('avatarStatus').hidden = !s.gpu
         $('avatarStatus').textContent = s.gpu ? 'Camille · GPU 립싱크 연결됨' : ''
       }
-      if (s.skipTurn || now < s.quietUntil || soundBlocked(s)) break
+      if (s.skipTurn || soundBlocked(s)) break
       const arrival = s.check && !s.check.first ? performance.now() : null
       const bytes = atob(msg.data)
       if (!s.rate || !bytes.length || bytes.length % 2) throw Error()
@@ -1561,7 +1757,6 @@ function receive(s, msg) {
       s.stretch = null
       if (!s.sources.size) clearOverlap(s)
       s.nextUser = s.nextTutor = !!$('tutor').textContent
-      s.pendingCue = null
       s.skipTurn = s.turn = false
       s.lastTurnAt = performance.now()
       controls(s)
@@ -1732,16 +1927,18 @@ function runCheck(s) {
   const q = s.check
   if (q.makeClip) prepareClip(s)
   s.wait = setTimeout(() => { if (active === s) stop('점검 제한 시간 45초가 지났어요.') }, 45000)
-  $('cameraNote').textContent = '합성 영상 · ' + q.shape + ' · 카메라 꺼짐'
+  $('cameraNote').textContent = s.provider === 'gemini'
+    ? '합성 영상 · ' + q.shape + ' · 카메라 꺼짐'
+    : '음성 전용 점검 · 카메라 꺼짐'
   s.muted = false
   s.voiced = s.silence = 0
   send(s, 'start')
-  send(s, 'camera', {enabled:true})
+  if (s.provider === 'gemini') send(s, 'camera', {enabled:true})
   controls(s)
   let offset = 0
   q.timer = setInterval(() => {
     if (active !== s || !q.pcm) return
-    if (offset % (27 * 1280) === 0) send(s, 'video', {data:q.image})
+    if (s.provider === 'gemini' && offset % (27 * 1280) === 0) send(s, 'video', {data:q.image})
     micPacket(s, q.pcm.slice(offset, offset + 1280).buffer)
     if (active !== s) return
     offset += 1280
@@ -1764,6 +1961,7 @@ $('check').onclick = () => {
 }
 
 async function start(saved, file) {
+  stopGpuPoll()
   $('diagnostics').open = false
   $('sample').value = ''
   const makeClip = !!file && $('makeClip').checked
@@ -1774,13 +1972,13 @@ async function start(saved, file) {
   // A one-shot check has no resumable room. Socket loss also ends GPU use.
   const room = saved?.room || (gpu && !file ? crypto.randomUUID() : null)
   const s = active = {
-    provider:saved?.provider || choice().value, room, noiseWindow:[],
+    provider:saved?.provider || choice().value, room,
     attempts:saved ? (saved.attempts || 0) + 1 : 0, started:saved?.started, since:saved?.since, phrases:saved?.phrases,
     gpu, check:file ? {gpu, makeClip, gestures:new Set(), expressions:new Map(), played:0, frames:frameStats(), samples:0, reply:[]} : null,
     muted:true, sources:new Set(), anchors:new Map(), video:[], chunks:[],
     timedFrames:0, lateFrames:0, level:0, stage:level(), said:saved?.said ?? '',
     talkMe:0, talkHer:0,
-    next:0, input:0, output:0, noise:.003, overlap:[], quietUntil:0, silent:!!file || (saved?.silent ?? $('startMuted').checked)
+    next:0, input:0, output:0, noise:.003, overlap:[], silent:!!file || (saved?.silent ?? $('startMuted').checked)
   }
   $('setup').hidden = $('privacy').hidden = true
   $('practice').hidden = false
@@ -1791,7 +1989,8 @@ async function start(saved, file) {
   if (!saved) window.scrollTo(0, 0)
   $('avatarStatus').hidden = !s.gpu
   $('avatarStatus').textContent = ''
-  showMode(s, saved?.mode || 'conversation')
+  if (s.provider === 'gemini') showMode(s, saved?.mode || 'conversation')
+  else { s.mode = undefined; $('lessonMode').hidden = true }
   cameraOff(s)
   controls(s)
   status(s.gpu || s.silent ? '오디오 준비 중' : '마이크 권한 확인 중')
@@ -1835,7 +2034,8 @@ async function start(saved, file) {
     try { localStorage.setItem(levelKey, level()) } catch { /* Storage is optional. */ }
     if (room) url.searchParams.set('room', room)
     if (saved) url.searchParams.set('resume', '1')
-    status(saved ? '기존 수업에 다시 연결하고 있어요.' : s.gpu ? '얼굴이 준비되면 대화를 시작해요.' : '음성 모델 연결 중')
+    const warmReady = s.gpu && !saved && gpuWarm?.state === 'ready'
+    status(saved ? '기존 수업에 다시 연결하고 있어요.' : warmReady ? 'GPU 준비 완료 · 음성 모델 연결 중' : s.gpu ? '얼굴이 준비되면 대화를 시작해요.' : '음성 모델 연결 중')
     s.wait = setTimeout(() => {
       if (active === s) stop('연결 준비 시간이 초과됐어요.')
     }, s.gpu ? 360000 : 40000)

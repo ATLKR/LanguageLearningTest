@@ -1,9 +1,11 @@
 import { openVoice } from "./voice.js";
 import { clearMemory, loadMemory, saveMemory } from "./memory.js";
+import { addVoiceSeconds, loadUsage, remainingSeconds } from "./usage.js";
 
 export async function talk(client, env, provider, renderer, finish, continuous = false,
   deliver = event => client.send(JSON.stringify(event)), level = "", learner = "", remember = false) {
-  let voice, timeout, rate, lastInput = 0, lastMessage = Date.now();
+  let voice, timeout, budgetTimer, startedAt = 0, recorded = false;
+  let rate, lastInput = 0, lastMessage = Date.now();
   let phase = "connecting", input = 0, output = 0, messages = 0;
   let packet = 0, first = 0, generation = 0, pcm = "", rendering = false;
   let playUntil = 0, lastRendered = 0, reset = true;
@@ -22,6 +24,13 @@ export async function talk(client, env, provider, renderer, finish, continuous =
     phase = "closed";
     discardFrames();
     clearTimeout(timeout);
+    clearTimeout(budgetTimer);
+    // Count the paid session against today's cap exactly once, however it
+    // ended. The counter holds seconds only, never content.
+    if (startedAt && !recorded) {
+      recorded = true;
+      void addVoiceSeconds(env, (Date.now() - startedAt) / 1000);
+    }
     client.removeEventListener("message", receive);
     client.removeEventListener("detach", suspend);
     try { voice?.close(); } catch { /* A concurrent upstream disconnect already closed the socket. */ }
@@ -234,6 +243,20 @@ export async function talk(client, env, provider, renderer, finish, continuous =
   }
 
   try {
+    // The daily cap is checked before the paid connection opens, and a timer
+    // ends the session when the remaining budget runs out mid-lesson. The
+    // rest of the day's study belongs to subscription voice and lectures.
+    const usage = await loadUsage(env);
+    const remaining = remainingSeconds(usage);
+    if (remaining <= 0) {
+      return stop("오늘 API 수업 상한 " + Math.round(usage.capSeconds / 60) +
+        "분을 다 썼어요. 나머지는 구독 음성으로 이어가세요."), cleanup;
+    }
+    startedAt = Date.now();
+    budgetTimer = setTimeout(() => stop("오늘 API 수업 상한 " +
+      Math.round(usage.capSeconds / 60) + "분에 닿아 수업을 마쳤어요. 나머지는 구독 음성으로 이어가세요."),
+      remaining * 1000);
+    budgetTimer.unref?.();
     // The learner's record switch decides whether the previous exchange is read
     // back and kept; turning it off clears whatever an earlier call left.
     if (!remember) await clearMemory(env, learner);

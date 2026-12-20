@@ -2,6 +2,8 @@ import { handleAuth, readSession } from "./src/auth.js";
 import { googleLink, readLink } from "./src/link.js";
 import { cacheRequest } from "./src/cache.js";
 import { Lesson, ROOM } from "./src/lesson.js";
+import { correctWriting, validateWriting, WritingError } from "./src/writing.js";
+import { addWriting, loadUsage } from "./src/usage.js";
 export { Lesson };
 
 const json = (data, status = 200) => Response.json(data, {
@@ -30,7 +32,11 @@ export default {
     if (url.origin !== env.PUBLIC_ORIGIN) return json({ error: "invalid_origin" }, 403);
     if (path.startsWith("/api/cache/")) return cacheRequest(request, env);
     const stop = path === "/api/live/stop";
-    if ((path === "/api/live" || stop) && request.headers.get("Origin") !== env.PUBLIC_ORIGIN) {
+    // Writing and GPU controls spend paid resources or mutate owner state, so
+    // they get the same cross-site guard before anything else runs.
+    if ((path === "/api/live" || stop || path === "/api/writing" ||
+        path === "/api/gpu/warm" || path === "/api/gpu/release") &&
+        request.headers.get("Origin") !== env.PUBLIC_ORIGIN) {
       return json({ error: "invalid_origin" }, 403);
     }
     if (path.startsWith("/auth/")) {
@@ -71,6 +77,33 @@ export default {
     }
     if (!owner) return json({ error: "owner_only" }, 403);
     if (path.startsWith("/colab/")) return googleLink(request, env, session);
+    if (path === "/api/writing") {
+      if (request.method !== "POST") return json({ error: "post_required" }, 405);
+      if (!/^application\/json(?:\s*;\s*charset="?utf-8"?)?$/i.test(request.headers.get("content-type") || "")) {
+        return json({ error: "invalid_body" }, 400);
+      }
+      // One short text per call: refuse a body that cannot be one before
+      // reading it into memory or spending anything on it.
+      if (Number(request.headers.get("content-length")) > 16384) {
+        return json({ error: "text_too_long" }, 400);
+      }
+      let input;
+      try { input = await request.json(); }
+      catch { return json({ error: "invalid_body" }, 400); }
+      try {
+        const writing = validateWriting(input);
+        const usage = await loadUsage(env);
+        if (usage.writing >= usage.writingMax) return json({ error: "daily_cap" }, 429);
+        const result = await correctWriting({ key: env.OPENAI_API_KEY, ...writing });
+        await addWriting(env);
+        console.log({ event: "worker.writing", status: 200, words: result.words,
+          corrections: result.corrections.length });
+        return json(result);
+      } catch (error) {
+        if (error instanceof WritingError) return json({ error: error.message }, error.status);
+        return json({ error: "writing_unavailable" }, 502);
+      }
+    }
 
     const headers = { "x-lesson-sub": session.sub };
     const forward = async (action, extra) => {
@@ -84,6 +117,16 @@ export default {
       url.search = "";
       return forward("diagnostics");
     }
+    if (path === "/api/gpu/status") {
+      if (request.method !== "GET") return json({ error: "get_required" }, 405);
+      url.search = "";
+      return forward("gpu_status");
+    }
+    if (path === "/api/gpu/release") {
+      if (request.method !== "POST") return json({ error: "post_required" }, 405);
+      url.search = "";
+      return forward("gpu_release");
+    }
     const params = url.searchParams;
     const room = params.get("room");
     const validRoom = ROOM.test(room) && params.getAll("room").length === 1;
@@ -92,13 +135,21 @@ export default {
       if (!validRoom || params.size !== 1) return json({ error: "invalid_room" }, 400);
       return forward("stop");
     }
-    if (path !== "/api/options" && path !== "/api/live") return json({ error: "not_found" }, 404);
+    if (path !== "/api/options" && path !== "/api/live" && path !== "/api/gpu/warm") return json({ error: "not_found" }, 404);
     const colab = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_OWNER_EMAIL);
     const link = colab && await readLink(request, env, session);
     const linked = Boolean(link && link.expires > Date.now() + 20 * 60000);
+    if (path === "/api/gpu/warm") {
+      if (request.method !== "POST") return json({ error: "post_required" }, 405);
+      if (!linked) return json({ error: "link_colab" }, 403);
+      url.search = "";
+      const cookie = request.headers.get("Cookie");
+      return forward("gpu_warm", cookie ? { Cookie: cookie } : {});
+    }
     const openai = !!env.OPENAI_API_KEY;
     const gemini = !!env.GEMINI_API_KEY;
-    if (path === "/api/options") return json({ owner, openai, gemini, colab, linked, renewable: !!link?.refresh });
+    if (path === "/api/options") return json({ owner, openai, gemini, colab, linked, writing: openai,
+      usage: await loadUsage(env), renewable: !!link?.refresh });
     if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return json({ error: "websocket_required" }, 426);
     }

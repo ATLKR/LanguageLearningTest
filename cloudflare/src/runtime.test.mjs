@@ -48,7 +48,7 @@ test("polls one creation and verifies deletion by the matching runtime ID", asyn
     account, eligible, { name: op }, runtime => ({ name: op, done: true, response: runtime }),
     runtime => runtime, runtime => runtime, {}, gone,
   ]);
-  t.mock.method(globalThis, "setTimeout", (fn, ms) => { assert.equal(ms, 1500); fn(); });
+  t.mock.method(globalThis, "setTimeout", (fn, ms) => { assert.equal(ms, 1000); fn(); });
   assert.deepEqual(await start(), info);
   const { name, requestId } = receipts[0];
   assert.deepEqual(receipts, [{ name, requestId, gpu, pending: true }, { name, op, gpu }, { name, owned: true, gpu }]);
@@ -81,8 +81,10 @@ test("a failed transport never logs the request, credentials or raw exception", 
 
 test("rejects free accounts, ineligible GPU, access denial and ambiguous POST without fallback or retry", async t => {
   const { start, requests, receipts } = scenario(t, [
-    { ...account, tier: "SUBSCRIPTION_TIER_FREE" }, account, { runtimeSpecs: [{ key: runtimeSpec, eligible: false }] },
-    new Response("private error", { status: 403 }), account, eligible, new Response("invalid"),
+    { ...account, tier: "SUBSCRIPTION_TIER_FREE" }, eligible,
+    account, { runtimeSpecs: [{ key: runtimeSpec, eligible: false }] },
+    new Response("private error", { status: 403 }), eligible,
+    account, eligible, new Response("invalid"),
   ]);
   await assert.rejects(start, /유료 구독/);
   await assert.rejects(start, /표준 GPU/);
@@ -92,7 +94,7 @@ test("rejects free accounts, ineligible GPU, access denial and ambiguous POST wi
   assert.equal(receipts.length, 1);
   assert.equal(receipts[0].pending, true);
   await assert.rejects(() => release("example", receipts[0]), { message: /기록/ });
-  assert.equal(requests.length, 7);
+  assert.equal(requests.length, 9);
 });
 
 test("recovered receipts cannot release pending, failed or mismatched GPU assignments", async t => {
@@ -172,10 +174,10 @@ test("the allocation deadline includes the account checks and preserves the oper
   let now = 0;
   t.mock.method(Date, "now", () => now);
   const { start, receipts, requests } = scenario(t, [
-    () => { now += 14000; return account; }, eligible, { name: op }, ...Array(39).fill({ name: op }),
+    () => { now += 14000; return account; }, eligible, { name: op }, ...Array(79).fill({ name: op }),
   ]);
   t.mock.method(globalThis, "setTimeout", (fn, ms) => { now += ms; fn(); });
   await assert.rejects(start, /초과/);
   assert.equal(receipts.at(-1).op, op);
-  assert.ok(now < 150000 && requests.length < 40);
+  assert.ok(now < 150000 && requests.length < 80);
 });
