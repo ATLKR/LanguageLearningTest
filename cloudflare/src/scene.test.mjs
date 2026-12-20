@@ -17,10 +17,13 @@ const mock = `
     setPixelRatio() {}
     render(scene) {
       globalThis.face = scene.children[0].geometry.attributes.position
+      globalThis.articulationUV = scene.children[0].geometry.attributes.articulation
       globalThis.material = scene.children[0].material.uniforms
       globalThis.arch = scene.children[1].geometry.attributes.position
       globalThis.archUV = scene.children[1].geometry.attributes.uv
       globalThis.tongueUV = scene.children[1].geometry.attributes.tongue
+      globalThis.archGrid = scene.children[1].geometry.attributes.grid
+      globalThis.mouthMaterial = scene.children[1].material
       globalThis.mouthVisible = scene.children[1].visible
       globalThis.shade = scene.children[1].geometry.attributes.exposure
       globalThis.handVisible = !!scene.children[2]?.visible
@@ -463,4 +466,173 @@ assert.deepEqual(wrist,fixed)
   const nasal = await run(Array(10).fill({ speaking:true, listening:false, volume:.9, vowel:0, spread:.2, userVoice:0 }))
   const bright = await run(Array(10).fill({ speaking:true, listening:false, volume:.9, vowel:0, spread:.7, userVoice:0 }))
   assert.ok(nasal < bright * .35, `nasal opened ${Math.round(nasal)} against a bright ${Math.round(bright)}`)
+}
+
+// Goal 1: Listening reactions (nod, warm smile, brow lift) align to mic and caption
+// pauses, distinguish questions from statements, and never overlap with speaking.
+{
+  const meanY = (a, b) => (face.getY(a) + face.getY(b)) / 2
+  const sample = async (input, until = 2000, reduced = false) => {
+    let now = 0
+    globalThis.performance = { now: () => now }
+    globalThis.matchMedia = () => ({ matches: reduced })
+    const s = await createCamille({ clientHeight: 480 })
+    const frames = []
+    for (now = 40; now <= until; now += 40) {
+      s.update({ volume: 0, vowel: .4, listening: true, ...input(now) })
+      frames.push({
+        now,
+        nod: face.getY(1) - meanY(234, 454),
+        corners: meanY(61, 291) - meanY(13, 14),
+        brows: meanY(65, 295) - meanY(159, 386),
+        tilt: face.getY(234) - face.getY(454),
+        mouth: mouthVisible,
+      })
+    }
+    return frames
+  }
+  const at = (frames, ms) => frames.find(f => f.now === ms)
+  const idle = await sample(() => ({}), 2200)
+
+  // Mic pause after user utterance produces nod + smile + brow lift with closed mouth.
+  const micPause = await sample(ms => ({ userVoice: ms <= 900 ? .45 : 0 }), 2200)
+  assert.ok(at(micPause, 1360).nod < at(idle, 1360).nod - 5, 'mic pause triggers a nod')
+  assert.ok(at(micPause, 1600).corners > at(idle, 1600).corners + 3, 'mic pause adds a listening smile')
+  assert.ok(at(micPause, 1600).brows > at(idle, 1600).brows + 2, 'mic pause lifts eyebrows')
+  assert.equal(at(micPause, 1360).mouth, false)
+  assert.deepEqual(
+    await sample(ms => ({ userVoice: ms <= 900 ? .45 : 0 }), 1600, true),
+    await sample(() => ({}), 1600, true),
+  )
+
+  // Caption pause triggers reaction even without mic voice; '?' raises brows and tilts more.
+  const stmt = await sample(ms => ({ userCaption: ms >= 600 ? { text: 'Je vais bien.', at: 600 } : undefined }), 1600)
+  const quest = await sample(ms => ({ userCaption: ms >= 600 ? { text: 'Ça va ?', at: 600 } : undefined }), 1600)
+  assert.ok(at(stmt, 960).nod < at(idle, 960).nod - 4, 'caption punctuation break triggers nod')
+  assert.ok(at(stmt, 1120).corners > at(idle, 1120).corners + 3, 'caption break adds smile')
+  assert.ok(at(stmt, 1120).brows > at(idle, 1120).brows + 2, 'caption break lifts brows')
+  assert.ok(at(quest, 1120).brows > at(stmt, 1120).brows + 1, 'question caption raises brows further')
+  assert.ok(Math.abs(at(quest, 1120).tilt - at(idle, 1120).tilt) > Math.abs(at(stmt, 1120).tilt - at(idle, 1120).tilt) + 3)
+
+  // Speaking suppresses new listening reactions and stale captions from during speech.
+  const speakPlain = await sample(ms => ms < 1400 ? { speaking: true, listening: true, volume: .4 } : { listening: true }, 2000)
+  const speakCap = await sample(ms => ms < 1400
+    ? { speaking: true, listening: true, volume: .4, userVoice: .45, userCaption: ms >= 400 ? { text: 'Bonjour ?', at: 400 } : undefined }
+    : { listening: true, userCaption: { text: 'Bonjour ?', at: 400 } }, 2000)
+  assert.deepEqual(speakCap, speakPlain)
+
+  // An active pause reaction rapidly yields once Camille begins speaking.
+  const capThenSpeak = await sample(ms => ms < 960
+    ? { userCaption: ms >= 600 ? { text: 'Ça va ?', at: 600 } : undefined }
+    : { speaking: true, listening: false, volume: .4 }, 1400)
+  const idleThenSpeak = await sample(ms => ms < 960
+    ? {} : { speaking: true, listening: false, volume: .4 }, 1400)
+  assert.ok(at(capThenSpeak, 920).nod < at(idleThenSpeak, 920).nod - 5)
+  assert.ok(Math.abs(at(capThenSpeak, 1160).nod - at(idleThenSpeak, 1160).nod) < .2)
+  assert.ok(Math.abs(at(capThenSpeak, 1160).corners - at(idleThenSpeak, 1160).corners) < .2)
+  assert.ok(Math.abs(at(capThenSpeak, 1160).brows - at(idleThenSpeak, 1160).brows) < .2)
+}
+
+// Goal 2: Deterministic idle micro-movements (breathing, subtle head sway, 2D gaze, blinks).
+{
+  const trace = async (until = 10000) => {
+    let now = 0
+    globalThis.performance = { now: () => now }
+    globalThis.matchMedia = () => ({ matches: false })
+    const s = await createCamille({ clientHeight: 480 })
+    const out = []
+    for (now = 40; now <= until; now += 40) {
+      s.update({ volume: 0, vowel: .4, listening: true })
+      out.push({
+        now,
+        eyeX: face.getX(385),
+        eyeY: face.getY(385),
+        shY: face.getY(520),
+        shZ: face.getZ(520),
+        wallX: face.getX(543),
+        nod: face.getY(1) - (face.getY(234) + face.getY(454)) / 2,
+        tilt: face.getY(234) - face.getY(454),
+        blink: material.blink.value,
+      })
+    }
+    return out
+  }
+  const runA = await trace(), runB = await trace()
+  // Fully deterministic hash-based idle motion including subsequent blinks (no Math.random).
+  assert.deepEqual(runA, runB)
+  const span = arr => Math.max(...arr) - Math.min(...arr)
+  const shYSpan = span(runA.map(f => f.shY))
+  const shZSpan = span(runA.map(f => f.shZ))
+  const nodSpan = span(runA.map(f => f.nod))
+  const tiltSpan = span(runA.map(f => f.tilt))
+  assert.ok(shYSpan > 4 && shYSpan < 24, `breathing shoulder Y span (${shYSpan.toFixed(2)})`)
+  assert.ok(shZSpan > 3 && shZSpan < 24, `breathing chest Z span (${shZSpan.toFixed(2)})`)
+  assert.ok(nodSpan > 4 && nodSpan < 26, `idle head pitch sway stays subtle (${nodSpan.toFixed(2)})`)
+  assert.ok(tiltSpan > 6 && tiltSpan < 38, `idle head roll sway stays subtle (${tiltSpan.toFixed(2)})`)
+  assert.equal(span(runA.map(f => f.wallX)), 0, 'studio wall stays pinned during idle motion')
+  // Human-frequency 2D gaze: multiple horizontal and vertical fixational shifts in 10 s.
+  let saccadesX = 0, saccadesY = 0, lastAt = -1000
+  for (let i = 1; i < runA.length; i++) {
+    if (runA[i].blink > .05 || runA[i - 1].blink > .05) continue
+    const dx = Math.abs(runA[i].eyeX - runA[i - 1].eyeX)
+    const dy = Math.abs(runA[i].eyeY - runA[i - 1].eyeY)
+    if ((dx > .7 || dy > .3) && runA[i].now - lastAt > 240) {
+      if (dx > .7) saccadesX++
+      if (dy > .3) saccadesY++
+      lastAt = runA[i].now
+    }
+  }
+  assert.ok(saccadesX >= 5 && saccadesX <= 16, `horizontal saccades in 10s (${saccadesX})`)
+  assert.ok(saccadesY >= 4 && saccadesY <= 16, `vertical gaze shifts in 10s (${saccadesY})`)
+}
+
+// Goal 3: Expression transitions use eased S-curves rather than linear or abrupt step-damp jumps.
+{
+  const runCorners = async input => {
+    let now = 0
+    globalThis.performance = { now: () => now }
+    globalThis.matchMedia = () => ({ matches: false })
+    const s = await createCamille({ clientHeight: 480 })
+    const out = []
+    for (now = 40; now <= 1720; now += 40) {
+      s.update({ volume: 0, vowel: .4, listening: true, ...input(now) })
+      out.push((face.getY(61) + face.getY(291)) / 2 - (face.getY(13) + face.getY(14)) / 2)
+    }
+    return out
+  }
+  const base = await runCorners(() => ({}))
+  const smiling = await runCorners(() => ({ cue: { expression: 'smile', gesture: 'none', at: 0, until: 1200 } }))
+  const curve = smiling.map((v, i) => v - base[i])
+  const onsetSteps = curve.slice(0, 8).map((v, i) => i ? v - curve[i - 1] : v)
+  assert.ok(onsetSteps[3] > onsetSteps[0] * 2, `smile eases in (${onsetSteps.map(v => v.toFixed(2))})`)
+  assert.ok(onsetSteps[3] > onsetSteps[7] * 2, `smile eases out at peak (${onsetSteps.map(v => v.toFixed(2))})`)
+  // Release after 1200 ms (index 29 -> 1200 ms): initial release step is smaller than mid-release step.
+  const rel0 = curve[29] - curve[30]
+  const relMid = curve[34] - curve[35]
+  assert.ok(rel0 > 0 && relMid > rel0 * 2, `smile release eases out (${rel0.toFixed(2)} -> ${relMid.toFixed(2)})`)
+
+  // GPU rounded-lip coverage uses smoothstep easing instead of a linear ramp.
+  await pose({ speaking: true, pose: packet(.5, .2) })
+  const lowRound = material.rounded.value
+  await pose({ speaking: true, pose: packet(.5, .4) })
+  const midRound = material.rounded.value
+  await pose({ speaking: true, pose: packet(.5, .6) })
+  const highRound = material.rounded.value
+  assert.ok(midRound - lowRound > lowRound * 1.2 && highRound > midRound, `rounded coverage eases (${lowRound.toFixed(3)}, ${midRound.toFixed(3)}, ${highRound.toFixed(3)})`)
+}
+
+// Goal 4: Wide mouth opening keeps upper lip edge off the incisors, clamps lower lateral
+// cavity UVs inside the oral interior, and feeds jaw + grid into the mouth shader.
+{
+  await pose({ speaking: true, pose: packet(1, 0) })
+  assert.ok(articulationUV.getY(13) < 765, `upper inner lip stays above incisors (${articulationUV.getY(13)})`)
+  assert.ok(mouthMaterial.uniforms.jaw === material.jaw, 'mouth shader shares live jaw uniform')
+  assert.equal(archGrid.count, archUV.count)
+  assert.match(mouthMaterial.fragmentShader, /upperShadow/)
+  assert.match(mouthMaterial.fragmentShader, /cavityDepth/)
+  // Lateral lower cavity rows (|x| >= 48, row >= 6) must curve upward inside the mouth bowl.
+  const centerBottomY = archUV.getY(8 * 17 + 8) * 1402
+  const sideBottomY = archUV.getY(8 * 17 + 13) * 1402
+  assert.ok(centerBottomY <= 815, `center bottom stays on tongue (${centerBottomY.toFixed(1)})`)
+  assert.ok(sideBottomY < centerBottomY - 12, `lateral bottom stays off lower lip (${sideBottomY.toFixed(1)} vs ${centerBottomY.toFixed(1)})`)
 }

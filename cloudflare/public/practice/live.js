@@ -2087,7 +2087,9 @@ function draw(s, recovered) {
     if (f && previous && previous !== s.pose && !previous.counted) f.skipped++
   }
   try {
-    const rendered = scene?.update({ speaking, listening:!s || !s.muted, volume, vowel, spread:bright, voiced, userVoice, pose:s?.pose?.data, mode:s?.mode,
+    const rendered = scene?.update({ speaking, listening:!s || !s.muted, volume, vowel, spread:bright, voiced, userVoice,
+      userCaption:s?.userCaptionAt ? { text:s.userCaption || '', at:s.userCaptionAt } : undefined,
+      pose:s?.pose?.data, mode:s?.mode,
       heldPose:s?.pose?.counted, thinking:!!s?.thinking, resumed:performance.now() < s?.resumedUntil, cue:s ? s.cue : preview })
     // false is a rendered basic frame. A skipped paint returns undefined.
     if (typeof rendered === 'boolean' && s?.check?.clip?.started) s.check.clip.requestFrame()
@@ -2325,7 +2327,11 @@ function receive(s, msg) {
         s.nextUser = s.nextTutor = false
       }
       $(msg.role).textContent += msg.text
-      if (msg.role === 'user') s.said = $('user').textContent
+      if (msg.role === 'user') {
+        s.said = $('user').textContent
+        s.userCaptionAt = performance.now()
+        s.userCaption = msg.text
+      }
       else for (const phrase of quoted($('tutor').textContent)) {
         s.phrases ||= []
         if (s.phrases.length < 4 && !s.phrases.includes(phrase)) s.phrases.push(phrase)

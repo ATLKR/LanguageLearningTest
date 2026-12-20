@@ -10,6 +10,9 @@ const { damp, smoothstep } = THREE.MathUtils
 // A hash instead of Math.random: the eye walk never repeats, and the mesh
 // tests stay reproducible.
 const wobble = n => { const s = sin(n*127.1)*43758.5453; return s - Math.floor(s) }
+const ease = x => x * x * (3 - 2 * x)
+const ramp = (v, to, up, down, dt) => to > v ? Math.min(to, v + dt / up) : Math.max(to, v - dt / down)
+const captionPauseRe = /[.!?…,;:]\s*$/, captionQuestionRe = /\?\s*$/
 const vertexShader = `
   uniform float blink;
   attribute vec2 articulation;
@@ -168,6 +171,8 @@ export async function createCamille(canvas) {
     uv.push(x,y)
     articulation.push(x+dx,y+dy)
   }
+  // Keep the upper inner lip edge on the lip interior rather than the top of the incisors.
+  for (const i of [80,81,82,13,312,311,310]) articulation[i*2+1] -= 2.5
   // One inner rim on the same mesh. Pairs run from left to right along the
   // upper and lower lips. The extra faces collapse when the lips unround.
   const rim = [191,95,80,88,81,178,82,87,13,14,312,317,311,402,310,318,415,324]
@@ -209,27 +214,42 @@ export async function createCamille(canvas) {
   // across the atlas moved a whole tooth in a single 40 ms GPU frame.
   const shade = new THREE.Float32BufferAttribute(new Float32Array(inner.count*2),2)
   const tongue = new THREE.Float32BufferAttribute(new Float32Array(inner.count*2),2)
+  const grid = new THREE.Float32BufferAttribute(new Float32Array(inner.count*2),2)
   cavity.setAttribute('exposure',shade.setUsage(THREE.DynamicDrawUsage))
   cavity.setAttribute('tongue',tongue)
+  cavity.setAttribute('grid',grid)
   const mouth = new THREE.Mesh(cavity, new THREE.ShaderMaterial({
-    uniforms:{expression:uniforms.expression},side:THREE.DoubleSide,
+    uniforms:{expression:uniforms.expression, jaw:uniforms.jaw},side:THREE.DoubleSide,
     vertexShader:`
-      attribute vec2 tongue, exposure;
-      varying vec2 light;
+      attribute vec2 tongue, exposure, grid;
+      varying vec2 light, cavityPos;
       varying vec4 samples;
       void main() {
         samples = vec4(uv,tongue);
         light = exposure;
+        cavityPos = grid;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);
       }`,
     fragmentShader:`
       uniform sampler2D expression;
-      varying vec2 light;
+      uniform float jaw;
+      varying vec2 light, cavityPos;
       varying vec4 samples;
       void main() {
         vec3 teeth = texture2D(expression,samples.xy).rgb;
         vec3 tongue = texture2D(expression,samples.zw).rgb;
-        gl_FragColor = vec4(light.x*teeth + light.y*tongue,1.);
+        float wide = smoothstep(.45,1.,jaw);
+        // Soft upper-lip overhang shadow removes the bright gumline seam at wide/smiling openings.
+        float upperShadow = mix(.42,1.,smoothstep(.10,.25,cavityPos.y));
+        // Deepen the oral recess and lateral corners as the jaw opens wide so teeth and tongue stay crisp.
+        float toothBand = smoothstep(.14,.24,cavityPos.y) * (1. - smoothstep(.34,.44,cavityPos.y));
+        float recess = smoothstep(.34,.48,cavityPos.y) * (1. - smoothstep(.54,.76,cavityPos.y));
+        float cornerShade = 1. - (.28 + .20*wide) * smoothstep(.38,.85,abs(cavityPos.x));
+        float cavityDepth = 1. - (.18 + .28*wide) * recess;
+        vec3 toothTone = mix(teeth, clamp((teeth - .22)*1.18 + .22, 0., 1.), .45*wide*toothBand);
+        float lowerTongue = smoothstep(.38,.68,cavityPos.y);
+        vec3 col = light.x*toothTone + light.y*tongue*mix(.65,1.,lowerTongue);
+        gl_FragColor = vec4(col*upperShadow*cavityDepth*cornerShade,1.);
         #include <colorspace_fragment>
       }`
   }))
@@ -237,9 +257,14 @@ export async function createCamille(canvas) {
     const col = i%17, row = Math.floor(i/17)
     const x = (col-8)*12
     // Sample inside the mouth, past the red lip at either end of the arch.
-    const y = 764 - .08*x + .00065*x*x + Math.max(5*smoothstep(Math.abs(x),40,72),(row-1)*8)
+    const arch = 764 - .08*x + .00065*x*x
+    const rawY = arch + Math.max(5*smoothstep(Math.abs(x),40,72),(row-1)*8)
+    // Keep lower lateral rows inside the oral cavity rather than the pink lower lip.
+    const bowlMax = 814 - .08*x - .0048*x*x
+    const y = row > 3 ? Math.min(rawY, Math.max(arch + 14, bowlMax)) : rawY
     cavity.attributes.uv.setXY(i,(554+x)/width,y/height)
     tongue.setXY(i,(554+.6*x)/width,(785+3*row)/height)
+    grid.setXY(i,x/96,row/8)
   }
   scene.add(mouth)
   const hand = createHand(scene, renderer)
@@ -262,15 +287,21 @@ export async function createCamille(canvas) {
   const pivot = new THREE.Vector3(-24,84,-165), pt = new THREE.Vector3()
   const opposite = new THREE.Vector3(), midpoint = new THREE.Vector3()
   const rest = new THREE.Vector3(), target = rest.clone(), follow = rest.clone(), posture = rest.clone()
-  let shiftAt = 0, phrase = 0, neck = 0
+  const swayTo = rest.clone(), swayA = rest.clone(), swayB = rest.clone()
+  let shiftAt = 0, phrase = 0, neck = 0, swayAt = .6
   let last = 0, nextBlink = 2.4, blinkAt = -4, nodAt = -4, voiced = 0, lastVoice = -4
   let focus = 0, glance = 0, thinkingAt, nodSize = 0
-  let saccade = 0, saccadeTo = 0, saccadeAt = .8
+  let saccade = 0, saccadeTo = 0, saccadeY = 0, saccadeYTo = 0, saccadeAt = .5
   let smile = 0, surprise = 0, curious = 0, sympathy = 0
+  let smileP = 0, sympathyP = 0, surpriseP = 0, curiousP = 0, attentionP = 0
+  let smileScale = 1, sympathyScale = 1, surpriseScale = 1, curiousScale = 1
+  let lastCaptionAt = -1, captionSeenAt = -4, captionVoiced = 0, captionBreak = false, captionQuestion = false
+  let reactAt = -4, reactDuration = 1.2, reactSmilePeak = 0, reactBrowPeak = 0, reactTiltPeak = 0, reactSeq = 0
+  let listenSmile = 0, listenBrow = 0, listenTilt = 0, listenGate = 1
   let jaw = 0, round = 0, mask = 0, attention = 0, emphasis = 0, move = 1
   const start = performance.now()
   return {
-    update({speaking,listening,volume,vowel,spread=.5,voiced=1,userVoice,pose:gpu,heldPose,mode='conversation',thinking,resumed,cue}) {
+    update({speaking,listening,volume,vowel,spread=.5,voiced=1,userVoice,userCaption,pose:gpu,heldPose,mode='conversation',thinking,resumed,cue}) {
       const now = performance.now()
       if (gpu && gpu.length !== packetSize) gpu = null
       // A fixed 28 ms gate misses 25 fps at 72 Hz. Leave a tick of slack for a
@@ -288,20 +319,31 @@ export async function createCamille(canvas) {
       const strength = (mode==='calm' ? Math.min(move,.22) : move)*settleFace
       const amused = expression==='amused' && mode!=='calm'
         ? move*smoothstep(age,.06,.3)*(1-smoothstep(age,.42,.84)) : 0
-      const smiling = expression==='smile' ? move*settleFace : expression==='amused' ? strength : 0
-      smile = damp(smile,smiling,expression==='sympathetic' ? 16 : 6,dt)
-      sympathy = damp(sympathy,expression==='sympathetic' ? strength : 0,expression==='sympathetic' ? 6 : 4,dt)
-      surprise = damp(surprise,expression==='surprised' && age<.72 ? move : 0,10,dt)
-      curious = damp(curious,expression==='curious' ? move : 0,6,dt)
-      if (reduced.matches) smile = surprise = curious = sympathy = 0
-      attention = damp(attention,listening && !speaking ? 1 : 0,3,dt)
+      const smileOn = expression==='smile' || expression==='amused'
+      if (smileOn) smileScale = expression==='smile' ? move*settleFace : strength
+      smileP = ramp(smileP, smileOn ? 1 : 0, .28, expression==='sympathetic' ? .16 : .52, dt)
+      const sympathyOn = expression==='sympathetic'
+      if (sympathyOn) sympathyScale = strength
+      sympathyP = ramp(sympathyP, sympathyOn ? 1 : 0, .32, .56, dt)
+      const surpriseOn = expression==='surprised' && age<.72
+      if (surpriseOn) surpriseScale = move
+      surpriseP = ramp(surpriseP, surpriseOn ? 1 : 0, .18, .36, dt)
+      const curiousOn = expression==='curious'
+      if (curiousOn) curiousScale = move
+      curiousP = ramp(curiousP, curiousOn ? 1 : 0, .30, .50, dt)
+      if (reduced.matches) smileP = sympathyP = surpriseP = curiousP = 0
+      smile = ease(smileP)*smileScale
+      sympathy = ease(sympathyP)*sympathyScale
+      surprise = ease(surpriseP)*surpriseScale
+      curious = ease(curiousP)*curiousScale
+      attentionP = ramp(attentionP, listening && !speaking ? 1 : 0, .48, .36, dt)
+      attention = ease(attentionP)
       // Audio may already be scheduled when the cue starts. Keep the facial
       // reaction through speech, but let phonemes own the jaw and lip contour.
       const silent = !speaking && !gpu
       const reaction = (silent || mode!=='calm') && expression==='surprised'
         ? surprise*smoothstep(age,.06,.34)*(1-smoothstep(age,.48,.8)) : 0
       const gasp = silent ? reaction : 0
-      const relaxed = silent ? move*attention*(1-smile)*(1-gasp) : 0
       // Without the GPU the mouth follows the meter, but a spread vowel barely
       // drops the jaw while an open one does, so the low band scales the opening.
       if (gpu) jaw = gpu[0]/255
@@ -329,7 +371,7 @@ export async function createCamille(canvas) {
       const protrusion = gpu ? ((gpu[centre.offset+2]-128)/2-jaw*centre.dz)/22 : round*3.5
       // The pursed crop has no teeth, so it only covers a small, dark opening
       // where a rounded /u/ or /o/ would hide them anyway.
-      const coverage = gpu ? THREE.MathUtils.clamp((protrusion-.04)/.66,0,1)
+      const coverage = gpu ? smoothstep(protrusion,.04,.70)
         : (1-smoothstep(vowel,.25,.6))*(1-smoothstep(spread,.34,.5))
       // Without phonemes the crop swap lands mid-syllable, so fade it over ~200 ms.
       if (!gpu) mask = damp(mask, coverage, 11, dt)
@@ -355,23 +397,78 @@ export async function createCamille(canvas) {
       const sweptBlink = swept>0 && swept<blinkTime
         ? smoothstep(swept,0,blinkTime*.39) * (1-smoothstep(swept,blinkTime*.5,blinkTime)) : 0
       const blink = uniforms.blink.value = reduced.matches ? 0 : Math.max(regular,sweptBlink)
-      if (elapsed > blinkTime) nextBlink = t+2.7+Math.random()*3.7
-      // A light acknowledgment within a long phrase, a fuller one at a pause.
-      if (!listening || speaking || reduced.matches || t-lastVoice > 1) voiced = 0
-      if (hearing) {
-        voiced += dt
-        lastVoice = t
+      if (elapsed > blinkTime) nextBlink = t+2.6+wobble(nextBlink*1.7+5.3)*3.4
+      // Listening backchannels: light nod within a long phrase, coordinated nod +
+      // warm smile + eyebrow lift at mic/caption pause points, never while speaking.
+      listenGate = damp(listenGate, speaking || !listening || reduced.matches ? 0 : 1, speaking ? 24 : 12, dt)
+      if (!listening || speaking || reduced.matches) {
+        voiced = 0; captionVoiced = 0; captionBreak = false; captionQuestion = false
+        if (userCaption && typeof userCaption.at === 'number') lastCaptionAt = userCaption.at
+      } else {
+        if (t-lastVoice > 1) voiced = 0
+        if (t-captionSeenAt > 1.5) { captionVoiced = 0; captionBreak = false; captionQuestion = false }
+        if (userCaption && typeof userCaption.at === 'number' && userCaption.at !== lastCaptionAt &&
+            now - userCaption.at >= 0 && now - userCaption.at < 800) {
+          lastCaptionAt = userCaption.at
+          captionSeenAt = t
+          captionVoiced = Math.min(2, captionVoiced + .38)
+          const txt = typeof userCaption.text === 'string' ? userCaption.text : ''
+          if (captionPauseRe.test(txt)) captionBreak = true
+          if (captionQuestionRe.test(txt)) captionQuestion = true
+        }
+        if (hearing) {
+          voiced += dt
+          lastVoice = t
+        }
+        const micPause = voiced>.45 && t-lastVoice>.25
+        const capPause = !hearing && ((captionBreak && t-captionSeenAt>=.12) || (captionVoiced>=.35 && t-captionSeenAt>.32))
+        const midPhrase = hearing && voiced>=1.6 && voiced-dt<1.6
+        if ((micPause || capPause || midPhrase) && t-nodAt>1.8) {
+          if (midPhrase) {
+            nodSize = .044
+            nodAt = t
+          } else {
+            reactSeq++
+            nodSize = .054 + .024*wobble(reactSeq*7.1+.3)
+            nodAt = t
+            reactAt = t
+            reactDuration = 1.05 + .35*wobble(reactSeq*13.7+1.1)
+            reactSmilePeak = (captionQuestion ? .18 : .26) + .14*wobble(reactSeq*17.3+2.3)
+            reactBrowPeak = (captionQuestion ? 5.2 : 2.6) + 1.6*wobble(reactSeq*23.1+.9)
+            reactTiltPeak = captionQuestion ? .024 : .016*(wobble(reactSeq*29.3+.5)-.5)
+            voiced = 0; captionVoiced = 0; captionBreak = false; captionQuestion = false
+          }
+        }
+        if (t-lastVoice>.25) voiced = 0
       }
-      if (voiced>.45 && t-nodAt>2 && (t-lastVoice>.25 || (voiced>=1.6 && voiced-dt<1.6))) {
-        nodSize = hearing ? .044 : .078
-        nodAt = t
-      }
-      if (t-lastVoice>.25) voiced = 0
+      const ra = t - reactAt
+      const reactActive = !speaking && listening && !reduced.matches && expression==='neutral' && ra>=0 && ra<reactDuration
+      const reactEnv = reactActive ? smoothstep(ra,0,.22)*(1-smoothstep(ra,reactDuration*.42,reactDuration)) : 0
+      listenSmile = damp(listenSmile, reactEnv*reactSmilePeak*move, speaking ? 24 : 10, dt)
+      listenBrow = damp(listenBrow, reactEnv*reactBrowPeak*move, speaking ? 24 : 10, dt)
+      listenTilt = damp(listenTilt, reactEnv*reactTiltPeak*move, speaking ? 24 : 8, dt)
+      if (reduced.matches) listenSmile = listenBrow = listenTilt = 0
+      const totalSmile = Math.min(1, smile + listenSmile*(1-sympathy)*(1-surprise))
+      const relaxed = silent ? move*attention*(1-totalSmile)*(1-gasp) : 0
       uniforms.jaw.value = jaw
       emphasis = damp(emphasis,speaking ? volume : 0,5,dt)
       const nod = expression==='nod' ? age : Math.max(0,t-nodAt)
-      const pitch = (expression==='nod' ? .124 : nodSize)*sin(8*nod)*exp(-3.5*nod)
-      const breath = move*(sin(1.39*t)+.32*sin(2.27*t))
+      const nodGain = expression==='nod' ? .124 : nodSize*listenGate
+      const pitch = nodGain*smoothstep(nod,0,.06)*sin(8*nod)*exp(-3.5*nod)
+      const breathPhase = 1.46*t
+      const breath = move*(sin(breathPhase)-.24*sin(2*breathPhase)+.18*sin(.63*t))
+      // Small, frequent hashed head micro-sway so glasses and hair stay natural.
+      if (t >= swayAt) {
+        swayTo.set(
+          (wobble(swayAt*1.3+2.1)-.5)*.022,
+          (wobble(swayAt*1.7+4.9)-.5)*.012,
+          (wobble(swayAt*2.3+8.3)-.5)*.026
+        )
+        swayAt += 1.3 + 1.2*wobble(swayAt*1.1+6.7)
+      }
+      const swaySettle = 1-exp(-4.2*dt)
+      swayA.lerp(swayTo, swaySettle)
+      swayB.lerp(swayA, swaySettle)
       // Each phrase can shift weight. Hold a pose through short gaps, then settle.
       if (t >= shiftAt && (hearing || (speaking && volume>.2))) {
         const energy = speaking ? 1 : .58
@@ -385,9 +482,24 @@ export async function createCamille(canvas) {
       const rise = move*(posture.y-44*pitch+18*emphasis)
       const intent = detail*attention*focus*(1-smile)*(1-surprise)
       const turn = detail*(.045*focus-.03*smile-.034*surprise)
-      angle.set(move*(.012*sin(t*.83)+pitch+.012*emphasis+.015*glance)-.018*surprise-.022*reaction+.012*sympathy-.018*amused,
-        move*((1-.7*focus)*(.024*sin(t*.58)+.009*sin(1.21*t))-.014*emphasis+.025*glance)+turn,
-        move*(.016*sin(.67*t)-.012*attention+posture.z*(1-surprise-.4*sympathy))+.061*curious-.093*surprise-.047*reaction-.026*sympathy)
+      // Eyes are never still. Human conversational fixations land every ~0.5-1.4 s,
+      // mostly small eye-contact shifts with occasional wider glances.
+      if (t>=saccadeAt) {
+        const wide = wobble(saccadeAt+5.1) > .55
+        const span = (speaking ? .16 : .28)*(wide ? 1 : .62)
+        const nextX = (wobble(saccadeAt)-.5)*span
+        const nextY = (wobble(saccadeAt+7.1)-.48)*(speaking ? .04 : .08)
+        // A wide shift away from the last one sometimes carries a blink.
+        if (Math.abs(nextX-saccadeTo) > .04 && t-blinkAt > 1.4 && wobble(saccadeAt+1.7) < .4) blinkAt = t
+        saccadeTo = nextX
+        saccadeYTo = nextY
+        saccadeAt += .48+.95*wobble(saccadeAt+3.7)
+      }
+      saccade = damp(saccade,saccadeTo,34,dt)
+      saccadeY = damp(saccadeY,saccadeYTo,30,dt)
+      angle.set(move*(.009*sin(t*.83)+.004*sin(t*1.47+.8)+swayB.x+.0035*breath+pitch+.012*emphasis+.015*glance+.02*saccadeY)-.018*surprise-.022*reaction+.012*sympathy-.018*amused,
+        move*((1-.7*focus)*(.018*sin(t*.58)+.007*sin(1.21*t)+swayB.y)-.014*emphasis+.025*glance+.025*saccade)+turn,
+        move*(.012*sin(.67*t)+.005*sin(1.13*t+1.2)+swayB.z-.012*attention+posture.z*(1-surprise-.4*sympathy))+listenTilt+.061*curious-.093*surprise-.047*reaction-.026*sympathy)
       rotation.setFromEuler(angle)
       const lean = move*(attention*18+focus*24-posture.y*1.45)+curious*34+surprise*40
       // Measure the accent against the slower phrase level. The neck leads
@@ -399,21 +511,13 @@ export async function createCamille(canvas) {
       const limit = Math.min(0,-.044-angle.y-shift/distance)
       const arc = Math.max(limit,detail*neck)*(1-smoothstep(pitch,0,.055))
       const twist = sin(arc), recede = Math.cos(arc)-1
-      // Eyes are never still. A saccade lands every .8-2.4 s, smaller while the
-      // mouth is busy so the gaze stays on the learner.
-      if (t>=saccadeAt) {
-        saccadeTo = (wobble(saccadeAt)-.5)*(speaking ? .16 : .3)
-        // A wide shift away from the last one sometimes carries a blink.
-        if (Math.abs(saccadeTo) > .04 && t-blinkAt > 1.4 && wobble(saccadeAt+1.7) < .4) blinkAt = t
-        saccadeAt += .8+1.6*wobble(saccadeAt+3.7)
-      }
-      saccade = damp(saccade,saccadeTo,34,dt)
       const gaze = (move*(glance*.06+saccade)-turn-.55*arc)*(1-blink)
-      const squint = 2*smile+detail*smile+1.4*intent+2*amused
-      const release = reaction-gasp+.5*intent-.55*detail*smile-.32*amused+.45*sympathy
+      const gazeY = move*(glance*.045+saccadeY)*(1-blink)
+      const squint = 2*totalSmile+detail*totalSmile+1.4*intent+2*amused
+      const release = reaction-gasp+.5*intent-.55*detail*totalSmile-.32*amused+.45*sympathy
       // The open-mouth exposure has naturally raised corners.
       const relaxCorners = Math.max((7+5*intent)*relaxed,(12+4*jaw)*sympathy)
-      const lift = move*(3.5*focus+4*emphasis+6*Math.max(0,volume-emphasis))+surprise*17
+      const lift = move*(3.5*focus+4*emphasis+6*Math.max(0,volume-emphasis))+listenBrow+surprise*17
       function pose(buffer,i,x,y,z,h) {
         pt.set(x,y,z).sub(pivot)
         // Fade the extra rotation before the steep temple and ear contours.
@@ -431,15 +535,15 @@ export async function createCamille(canvas) {
         const shoulders = smoothstep(-y/scale,125,575)
         const torso = rim*scale*(1-.86*shoulders)
         buffer.setXYZ(i,x+cx*(1-scale)+h*(pt.x-x)+torso*(shift-angle.z*(y/scale-pivot.y)*(1-h)),
-          y+cy*(1-scale)+h*(pt.y-y)+torso*(rise+angle.z*(x/scale-pivot.x)*(1-h)+breath*(2+6*shoulders)+8*shoulders*intent),
-          z+h*(pt.z-z)+torso*lean)
+          y+cy*(1-scale)+h*(pt.y-y)+torso*(rise+angle.z*(x/scale-pivot.x)*(1-h)+breath*(2.6+7.2*shoulders)+8*shoulders*intent),
+          z+h*(pt.z-z)+torso*(lean+breath*(1.6+2*shoulders)))
       }
       for (let i=0;i<points.length;i++) {
         const {x,y,z,h,dx,dy,dz,lip,offset:k,eye,lid,open,travel,brow,corner,cheek,upperCheek,chin,cx} = points[i]
-        const grin = smile*corner
+        const grin = totalSmile*corner
         if (eye || travel) {
           const drop = travel*blink
-          pose(position,i,x+eye*gaze*(z+52),y+(6*open*surprise-lid*squint)*(1-blink)-drop,
+          pose(position,i,x+eye*gaze*(z+52),y+eye*gazeY*(z+52)+(6*open*surprise-lid*squint)*(1-blink)-drop,
             z-eye*gaze*(x-cx)+drop*.45*(1-blink),h)
         }
         else if (brow) {
